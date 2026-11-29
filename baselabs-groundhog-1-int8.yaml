@@ -1,0 +1,168 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/chainguard-dev/melange/refs/heads/main/pkg/config/schema.json
+# groundhog-1 decide model (Gemma 4 26B-A4B mixture-of-experts finetune, tied LM head),
+# exported at build time to an OpenVINO fork graph and vision encoder by decide-export
+# (decide model format 3), with int8 weights quantized as the checkpoint loads into
+# file-backed scratch, so neither the bf16 nor the int8 model is ever resident. The weights
+# are pinned by HF commit (vars.revision), so there is no renovate tracking and no bump bot;
+# that is also why the fetch URIs interpolate ${{vars.revision}}. Re-exporting the same
+# weights bumps epoch.
+package:
+  name: baselabs-groundhog-1-int8
+  version: "20261129"
+  epoch: 0
+  description: groundhog-1 decide model (26B-A4B MoE) as an OpenVINO fork graph and vision encoder, int8 weights
+  copyright:
+    - license: MIT
+    - license: Apache-2.0
+  # The content is arch-independent, but melange has no noarch and the openvino
+  # runtime exists only on x86_64.
+  target-architecture:
+    - x86_64
+  # The self-check and the Go smoke test compile the whole ~25 GiB int8 fork graph: they
+  # need about robinsons' full 32 GB, not the 16Gi the elephant build fits in.
+  resources:
+    cpu: "8"
+    memory: 30Gi
+  dependencies:
+    provides:
+      # Unversioned so models co-install; consumers depend on it and pick a model.
+      - decide-model-format-3
+    runtime:
+      - openvino-tokenizers
+      - openvino~2026.4
+vars:
+  revision: f4e4a46e0f7f14499dc1e5b080e3b50f2333ded8
+var-transforms:
+  - from: ${{package.name}}
+    match: ^baselabs-
+    replace: ""
+    to: model-dir
+environment:
+  contents:
+    packages:
+      - busybox
+      - decide-export
+  environment:
+    # wget's default dot progress for multi-GB weights overflows the 4 MiB CI job log.
+    WGETRC: /home/build/.wgetrc
+pipeline:
+  - runs: echo 'progress = dot:giga' > /home/build/.wgetrc
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/model-00001-of-00002.safetensors
+      expected-sha256: 06f784af77a2d320df514ce1f114eeef35e1007e9c44de7ba68f7730fd53c50c
+      extract: false
+      timeout: 3600
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/model-00002-of-00002.safetensors
+      expected-sha256: 1255aff100380c7313fbd3bfcd8028f8d4050388e9b19498b6e55402bdcac768
+      extract: false
+      timeout: 600
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/model.safetensors.index.json
+      expected-sha256: 93b66ebfe5ec36db214d0bb2ae1066a312b22d5df8dff55ae9723a2b9e4a7660
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/tokenizer.json
+      expected-sha256: cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/config.json
+      expected-sha256: 6a7326eef1ab771aac948dfdbfa0f7f2a6582daaacf147a690be68ab18bbc105
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/tokenizer_config.json
+      expected-sha256: e37d5a52267581a2363e50987ca91425f5131b8b4076e556f48c38e37477ca22
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/chat_template.jinja
+      expected-sha256: ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/readout.json
+      expected-sha256: 96ea8a5c6ecfc30c20cdd369762db5997c5f4fb9821ce0a0318941343eb5e8ba
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/generation_config.json
+      expected-sha256: 5ace28f1e6864f7ddadd9dbf3b34751820999c17d2f73e70babd4395df0445d4
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/processor_config.json
+      expected-sha256: 5dc17ff892aa6cf7fd7375b059bcd65ef43cb376bd770f88363d3130d1607438
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/gemma_image.json
+      expected-sha256: d2b29daf6168f401764148ad831bee6fe4bcc8d939e4fd498665ff905c527b08
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/LICENSE
+      expected-sha256: bd914b96f2ca553c34128c512c90a6424a3080a4cf6e6b3266db42ec9577a850
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/NOTICE
+      expected-sha256: bca3cd847a1c1a4925cf76301621b39773558a17caa2d579d78dbc307b2de861
+      extract: false
+      timeout: 120
+  - uses: fetch
+    with:
+      uri: https://huggingface.co/baselabs/groundhog-1/resolve/${{vars.revision}}/README.md
+      expected-sha256: d5d993670afe938005502061a3aaae15e98b723235b737e6f485e053b2e33f89
+      extract: false
+      timeout: 120
+  - runs: |
+      set -eu
+      # --remove-weights deletes each checkpoint shard (53 GB in all) once the int8 pass has read
+      # it, which keeps the workspace near 80 GB (checkpoint, int8 scratch store, fork.bin).
+      decide-export export --weights int8 --remove-weights --src . \
+        --out "${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}"
+      lic="${{targets.destdir}}/usr/share/licenses/${{package.name}}"
+      install -Dm644 LICENSE "$lic/LICENSE"
+      install -Dm644 NOTICE "$lic/NOTICE"
+      install -Dm644 README.md "$lic/MODEL_CARD.md"
+test:
+  environment:
+    contents:
+      packages:
+        - build-base
+        - go-1.27
+        - openvino-dev
+        - pkgconf
+  pipeline:
+    - name: model directory holds the int8 IR, the tokenizer IR and the HF metadata
+      runs: |
+        set -eu
+        cd "/usr/share/decide/models/${{vars.model-dir}}"
+        for f in fork.xml fork.bin vision.xml vision.bin openvino_tokenizer.xml openvino_tokenizer.bin decide.json \
+          config.json tokenizer.json tokenizer_config.json chat_template.jinja readout.json generation_config.json \
+          processor_config.json gemma_image.json; do
+          test -s "$f"
+        done
+        grep -qF '"weights": "int8"' decide.json
+        for f in LICENSE NOTICE MODEL_CARD.md; do
+          test -s "/usr/share/licenses/${{package.name}}/$f"
+        done
+    - uses: test/decide-model
+      with:
+        model-dir: /usr/share/decide/models/${{vars.model-dir}}

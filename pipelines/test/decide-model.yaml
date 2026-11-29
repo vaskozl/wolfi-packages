@@ -9,7 +9,7 @@ needs:
 
 inputs:
   model-dir:
-    description: Installed decide model directory (format 2) to load.
+    description: Installed decide model directory (format 2 or 3) to load.
     required: true
 
 pipeline:
@@ -26,8 +26,9 @@ pipeline:
       go 1.27
       GOEOF
       cat > main.go <<'GOEOF'
-      // Command decide-smoke loads a decide model (format 2) through the OpenVINO C API:
-      // tokenizer IR, vision.xml, then a text and an image prefix call of fork.xml.
+      // Command decide-smoke loads a decide model (format 2, or format 3 for Gemma 4) through
+      // the OpenVINO C API: tokenizer IR, vision.xml, then a text and an image prefix call of
+      // fork.xml.
       package main
 
       /*
@@ -54,9 +55,14 @@ pipeline:
       	"unsafe"
       )
 
-      const probe = "<|im_start|>user\nhi<|im_end|>"
-
-      var probeIDs = []int64{248045, 846, 198, 5834, 248046}
+      // The tokenizer probe and its ids per format: Qwen3.5 in format 2, Gemma 4 in format 3.
+      var probes = map[int]struct {
+      	text string
+      	ids  []int64
+      }{
+      	2: {"<|im_start|>user\nhi<|im_end|>", []int64{248045, 846, 198, 5834, 248046}},
+      	3: {"<bos><|turn>user\nhi<turn|>", []int64{2, 105, 2364, 107, 2202, 106}},
+      }
 
       type meta struct {
       	Format             int     `json:"format"`
@@ -65,15 +71,27 @@ pipeline:
       	ImageTokenID       int64   `json:"image_token_id"`
       	VisionStartTokenID int64   `json:"vision_start_token_id"`
       	VisionEndTokenID   int64   `json:"vision_end_token_id"`
+      	BOITokenID         int64   `json:"boi_token_id"`
+      	EOITokenID         int64   `json:"eoi_token_id"`
       	Vision             struct {
       		PatchSize         int64 `json:"patch_size"`
       		TemporalPatchSize int64 `json:"temporal_patch_size"`
       		MergeSize         int64 `json:"merge_size"`
+      		PoolingKernelSize int64 `json:"pooling_kernel_size"`
       	} `json:"vision"`
       	Past []struct {
-      		Name  string  `json:"name"`
-      		Shape []int64 `json:"shape"`
+      		Name   string  `json:"name"`
+      		Shape  []int64 `json:"shape"`
+      		Window int64   `json:"window"`
       	} `json:"past"`
+      }
+
+      // blockSide is the patch grid side of an image of 2x2 image tokens.
+      func (m meta) blockSide() int64 {
+      	if m.Format == 3 {
+      		return 2 * m.Vision.PoolingKernelSize
+      	}
+      	return 2 * m.Vision.MergeSize
       }
 
       func check(what string, st C.ov_status_e) {
@@ -158,7 +176,7 @@ pipeline:
       	return true
       }
 
-      func tokenize(core *C.ov_core_t, dir string) []int64 {
+      func tokenize(core *C.ov_core_t, dir string, probe string) []int64 {
       	cm := compile(core, filepath.Join(dir, "openvino_tokenizer.xml"))
       	defer C.ov_compiled_model_free(cm)
       	var req *C.ov_infer_request_t
@@ -183,7 +201,8 @@ pipeline:
       }
 
       // fork runs one fork.xml call of a single row with empty caches and checks its outputs.
-      func fork(req *C.ov_infer_request_t, m meta, ids []int64, pos [3][]int64, embeds []float32, index []int64) {
+      // pos holds the positions of each RoPE axis: three in format 2, one in format 3.
+      func fork(req *C.ov_infer_request_t, m meta, ids []int64, pos [][]int64, embeds []float32, index []int64) {
       	var inputs []*C.ov_tensor_t
       	defer func() {
       		for _, in := range inputs {
@@ -198,7 +217,11 @@ pipeline:
       	set("input_ids", newTensor(C.I64, []int64{1, t}, ids))
       	set("lengths", newTensor(C.I64, []int64{1}, []int64{t}))
       	set("offset", newTensor(C.I64, []int64{1}, []int64{0}))
-      	set("position_ids", newTensor(C.I64, []int64{3, 1, t}, slices.Concat(pos[:]...)))
+      	posDims := []int64{int64(len(pos)), 1, t}
+      	if m.Format == 3 {
+      		posDims = posDims[1:]
+      	}
+      	set("position_ids", newTensor(C.I64, posDims, slices.Concat(pos...)))
       	set("image_embeds", newTensor(C.F32, []int64{int64(len(index)), m.HiddenSize}, embeds))
       	set("image_index", newTensor(C.I64, []int64{int64(len(index))}, index))
       	set("read_index", newTensor(C.I64, []int64{1}, []int64{t - 1}))
@@ -222,16 +245,23 @@ pipeline:
       		fail("slot_logits shape %v, want [1 2]", d)
       	}
       	logits := tensorData[float32](slots)
-      	lseT := getTensor(req, "lse")
-      	defer C.ov_tensor_free(lseT)
-      	lse := tensorData[float32](lseT)
-      	if d := tensorDims(lseT); !slices.Equal(d, []int64{1}) {
-      		fail("lse shape %v, want [1]", d)
+      	if !finite(logits) {
+      		fail("non-finite slot_logits %v", logits)
       	}
-      	if !finite(logits) || !finite(lse) {
-      		fail("non-finite outputs: slot_logits %v lse %v", logits, lse)
+      	fmt.Printf("slot_logits %v\n", logits)
+      	// Format 3 has no lse output.
+      	if m.Format == 2 {
+      		lseT := getTensor(req, "lse")
+      		defer C.ov_tensor_free(lseT)
+      		lse := tensorData[float32](lseT)
+      		if d := tensorDims(lseT); !slices.Equal(d, []int64{1}) {
+      			fail("lse shape %v, want [1]", d)
+      		}
+      		if !finite(lse) {
+      			fail("non-finite lse %v", lse)
+      		}
+      		fmt.Printf("lse %v\n", lse)
       	}
-      	fmt.Printf("slot_logits %v lse %v\n", logits, lse)
 
       	for _, p := range m.Past {
       		name := "present" + strings.TrimPrefix(p.Name, "past")
@@ -242,6 +272,9 @@ pipeline:
       		for i, d := range want {
       			if d == -1 {
       				want[i] = t
+      				if p.Window > 0 {
+      					want[i] = min(t, p.Window-1)
+      				}
       			}
       		}
       		if !slices.Equal(got, want) {
@@ -251,7 +284,8 @@ pipeline:
       	fmt.Printf("%d present tensors ok\n", len(m.Past))
       }
 
-      // vision encodes one synthetic image of (2M x 2M) patches, so 4 image tokens.
+      // vision encodes one synthetic image of 2x2 image tokens: (2M x 2M) patches in format 2,
+      // (2k x 2k) in format 3.
       func vision(core *C.ov_core_t, dir string, m meta) []float32 {
       	cm := compile(core, filepath.Join(dir, "vision.xml"))
       	defer C.ov_compiled_model_free(cm)
@@ -260,18 +294,23 @@ pipeline:
       	defer C.ov_infer_request_free(req)
 
       	v := m.Vision
-      	side := 2 * v.MergeSize
-      	patch := 3 * v.TemporalPatchSize * v.PatchSize * v.PatchSize
+      	side := m.blockSide()
+      	patch := 3 * v.PatchSize * v.PatchSize
+      	gridName, gridDims, gridData := "image_grid", []int64{1, 2}, []int64{side, side}
+      	if m.Format == 2 {
+      		patch *= v.TemporalPatchSize
+      		gridName, gridDims, gridData = "image_grid_thw", []int64{1, 3}, []int64{1, side, side}
+      	}
+      	grid := newTensor(C.I64, gridDims, gridData)
+      	defer C.ov_tensor_free(grid)
       	pixels := make([]float32, side*side*patch)
       	for i := range pixels {
-      		pixels[i] = float32(i%17)/8 - 1
+      		pixels[i] = float32(i%17) / 16
       	}
       	pv := newTensor(C.F32, []int64{side * side, patch}, pixels)
       	defer C.ov_tensor_free(pv)
-      	grid := newTensor(C.I64, []int64{1, 3}, []int64{1, side, side})
-      	defer C.ov_tensor_free(grid)
       	setTensor(req, "pixel_values", pv)
-      	setTensor(req, "image_grid_thw", grid)
+      	setTensor(req, gridName, grid)
       	check("vision infer", C.ov_infer_request_infer(req))
 
       	out := getTensor(req, "image_embeds")
@@ -301,9 +340,10 @@ pipeline:
       	if err := json.Unmarshal(raw, &m); err != nil {
       		fail("decide.json: %v", err)
       	}
-      	if m.Format != 2 || len(m.SlotIDs) < 2 || len(m.Past) == 0 || m.HiddenSize == 0 || m.Vision.MergeSize == 0 {
-      		fail("decide.json: format %d, %d slots, %d past, hidden %d, merge %d",
-      			m.Format, len(m.SlotIDs), len(m.Past), m.HiddenSize, m.Vision.MergeSize)
+      	probe, ok := probes[m.Format]
+      	if !ok || len(m.SlotIDs) < 2 || len(m.Past) == 0 || m.HiddenSize == 0 || m.blockSide() == 0 {
+      		fail("decide.json: format %d, %d slots, %d past, hidden %d, image block side %d",
+      			m.Format, len(m.SlotIDs), len(m.Past), m.HiddenSize, m.blockSide())
       	}
 
       	var core *C.ov_core_t
@@ -313,9 +353,9 @@ pipeline:
       	defer C.free(unsafe.Pointer(ext))
       	check("add tokenizers extension", C.ov_core_add_extension(core, ext))
 
-      	ids := tokenize(core, dir)
-      	if !slices.Equal(ids, probeIDs) {
-      		fail("tokenizer: %q -> %v, want %v", probe, ids, probeIDs)
+      	ids := tokenize(core, dir, probe.text)
+      	if !slices.Equal(ids, probe.ids) {
+      		fail("tokenizer: %q -> %v, want %v", probe.text, ids, probe.ids)
       	}
       	fmt.Printf("tokenizer: %v\n", ids)
 
@@ -338,7 +378,11 @@ pipeline:
       	check("fork request", C.ov_compiled_model_create_infer_request(cm, &req))
       	defer C.ov_infer_request_free(req)
 
-      	var pos [3][]int64
+      	axes := 3
+      	if m.Format == 3 {
+      		axes = 1
+      	}
+      	pos := make([][]int64, axes)
       	for i := range ids {
       		for a := range pos {
       			pos[a] = append(pos[a], int64(i))
@@ -346,11 +390,15 @@ pipeline:
       	}
       	fork(req, m, ids, pos, nil, nil)
 
-      	// The 2x2 merged image after vision_start at position 0: tokens at (1, 1+i, 1+j),
-      	// then vision_end at 1 + max(2, 2).
       	img := []int64{m.VisionStartTokenID, m.ImageTokenID, m.ImageTokenID, m.ImageTokenID, m.ImageTokenID,
       		m.VisionEndTokenID}
-      	pos = [3][]int64{{0, 1, 1, 1, 1, 3}, {0, 1, 1, 2, 2, 3}, {0, 1, 2, 1, 2, 3}}
+      	// The 2x2 merged image after vision_start at position 0: tokens at (1, 1+i, 1+j),
+      	// then vision_end at 1 + max(2, 2).
+      	pos = [][]int64{{0, 1, 1, 1, 1, 3}, {0, 1, 1, 2, 2, 3}, {0, 1, 2, 1, 2, 3}}
+      	if m.Format == 3 {
+      		img[0], img[5] = m.BOITokenID, m.EOITokenID
+      		pos = [][]int64{{0, 1, 2, 3, 4, 5}}
+      	}
       	fork(req, m, img, pos, embeds, []int64{1, 2, 3, 4})
 
       	fmt.Printf("peak RSS: %d kB, sampled peak anon %d kB; now anon %d kB, file %d kB\n",
