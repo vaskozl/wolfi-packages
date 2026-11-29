@@ -1295,7 +1295,8 @@ class Qwen35:
         log(f"GatedDeltaNet fusion: {fused}/{want}")
 
 
-def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, remove_weights: bool) -> None:
+def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, remove_weights: bool,
+               check: bool = True) -> None:
     from transformers import AutoTokenizer
 
     config, family = validate_source(src)
@@ -1330,7 +1331,8 @@ def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, r
 
     for name in family.METADATA:
         shutil.move(src / name, out / name)
-    spawn_check(out, cases, tolerance, tokenizer=True)
+    if check:
+        spawn_check(out, cases, tolerance, tokenizer=True)
     if reference_out:
         reference_out.write_text(json.dumps(cases))
 
@@ -1472,6 +1474,8 @@ def main() -> None:
                     help="int8 quantizes the checkpoint as it loads, never holding the bf16 model")
     ex.add_argument("--remove-weights", action="store_true",
                     help="delete the checkpoint's safetensors once the IR is written, before the self-check")
+    ex.add_argument("--no-check", action="store_true",
+                    help="skip the self-check, which runs the whole IR: run `check` on --reference where it fits")
     co = sub.add_parser("compress", help="compress an exported model directory's weights to int8")
     co.add_argument("--model", type=Path, required=True)
     co.add_argument("--out", type=Path, required=True)
@@ -1489,7 +1493,7 @@ def main() -> None:
     ck.add_argument("--no-tokenizer", action="store_true")
     args = ap.parse_args()
     if args.cmd == "export":
-        cmd_export(args.src, args.out, args.reference, args.weights, args.remove_weights)
+        cmd_export(args.src, args.out, args.reference, args.weights, args.remove_weights, not args.no_check)
     elif args.cmd == "compress":
         cmd_compress(args.model, args.out, args.reference)
     elif args.cmd == "selftest":
