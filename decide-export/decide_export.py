@@ -1,5 +1,6 @@
 """decide-export: export a Base Labs decide model (Qwen3.5 backbone, block-bidirectional
-full attention, slot_lm readout) to an OpenVINO fork graph and vision encoder.
+full attention, slot_lm readout) to an OpenVINO fork graph and vision encoder. Gemma 4
+mixture-of-experts models export to decide model format 3, see gemma4.py.
 
 Decide model format 2
 =====================
@@ -98,7 +99,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 FORMAT = 2
 
 LINEAR, FULL = "linear_attention", "full_attention"
@@ -213,21 +214,35 @@ def fail(msg: str) -> None:
 # --- model -------------------------------------------------------------------------------
 
 
-def validate_source(src: Path) -> dict:
+def validate_source(src: Path):
+    """src's config.json and its model family (Qwen35 or the gemma4 module)."""
     config = json.loads((src / "config.json").read_text())
-    if config.get("model_type") != "qwen3_5":
-        fail(f"model_type {config.get('model_type')!r} is not qwen3_5")
-    attention = config.get("modeling_overrides", {}).get("attention")
-    if attention != {FULL: "block_bidirectional", LINEAR: "causal"}:
-        fail(f"modeling_overrides.attention {attention!r} is not block_bidirectional/causal")
+    family = family_of(config.get("model_type"))
     readout = json.loads((src / "readout.json").read_text())
     if readout.get("readout") != "slot_lm":
         fail(f"readout {readout.get('readout')!r} is not slot_lm")
     if (src / "calibration.json").exists():
         fail("calibration.json is not supported")
+    family.validate(config, src)
+    return config, family
+
+
+def family_of(model_type: str | None):
+    if model_type == Qwen35.FAMILY:
+        return Qwen35
+    if model_type == "gemma4":
+        import gemma4
+
+        return gemma4
+    fail(f"model_type {model_type!r} is neither qwen3_5 nor gemma4")
+
+
+def validate_qwen(config: dict, src: Path) -> None:
+    attention = config.get("modeling_overrides", {}).get("attention")
+    if attention != {FULL: "block_bidirectional", LINEAR: "causal"}:
+        fail(f"modeling_overrides.attention {attention!r} is not block_bidirectional/causal")
     if config.get("vision_config", {}).get("deepstack_visual_indexes"):
         fail("deepstack vision features are not supported")
-    return config
 
 
 def vision_params(processor: dict) -> dict:
@@ -420,9 +435,9 @@ def int8_modules():
         """A u8 weight and NNCF's torch decompressor for it, traced as the
         u8 -> Convert -> Subtract -> Multiply -> Convert f32 pattern nncf.compress_weights writes."""
 
-        def __init__(self, w, shape=None, shared=False):
+        def __init__(self, w, shape=None, shared=False, quantized=None):
             super().__init__()
-            q, scale, zp = quantize_int8(w, shape)
+            q, scale, zp = quantized or quantize_int8(w, shape)
             self.register_buffer("weight", q)
             self.decompressor = INT8AsymmetricWeightsDecompressor(scale, zp, torch.float32)
             self.shared = shared
@@ -980,15 +995,16 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
 
     cases = json.loads(ref_path.read_text())
     meta = json.loads((model_dir / "decide.json").read_text())
+    family = family_of(meta.get("family", Qwen35.FAMILY))
     if tokenizer:
         # Importing it registers the tokenizer ops with Cores created afterwards.
         import openvino_tokenizers  # noqa: F401
     core = ov.Core()
     if tokenizer:
         tok = core.compile_model(model_dir / "openvino_tokenizer.xml", "CPU")
-        ids = tok([TOKENIZER_PROBE])["input_ids"].reshape(-1).tolist()
-        if ids != TOKENIZER_PROBE_IDS:
-            fail(f"tokenizer IR maps the probe to {ids}, want {TOKENIZER_PROBE_IDS}")
+        ids = tok([family.TOKENIZER_PROBE])["input_ids"].reshape(-1).tolist()
+        if ids != family.TOKENIZER_PROBE_IDS:
+            fail(f"tokenizer IR maps the probe to {ids}, want {family.TOKENIZER_PROBE_IDS}")
         log(f"tokenizer IR: probe -> {ids}")
 
     f32 = {"INFERENCE_PRECISION_HINT": "f32"}
@@ -997,11 +1013,7 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
     def fork_request(config: dict):
         compiled = core.compile_model(core.read_model(model_dir / "fork.xml"), "CPU", config)
         ops = compiled.get_runtime_model().get_ordered_ops()
-        want = sum(1 for p in meta["past"] if p["name"].endswith(".recurrent"))
-        fused = sum(1 for op in ops if op.get_rt_info()["layerType"].astype(str) == "GatedDeltaNet")
-        if fused != want:
-            fail(f"{fused} GatedDeltaNet nodes in the compiled model, want {want} (one per linear-attention layer)")
-        log(f"GatedDeltaNet fusion: {fused}/{want}")
+        family.check_compiled(ops, meta)
         if meta["weights"] == "int8":
             counts = {}
             for op in ops:
@@ -1022,10 +1034,7 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
         index = [b * t + i for b, ids in enumerate(rows) for i, tid in enumerate(ids) if tid == image_token_id]
         embeds = np.zeros((0, hidden), np.float32)
         if specs:
-            images = [check_image(s, vp) for s in specs]
-            res = vision.infer({"pixel_values": np.concatenate([px for px, _ in images]),
-                                "image_grid_thw": np.array([g for _, g in images], np.int64)})
-            embeds = res["image_embeds"]
+            embeds = vision.infer(family.vision_inputs(specs, vp))["image_embeds"]
         if embeds.shape != (len(index), hidden):
             fail(f"image_embeds {embeds.shape} for {len(index)} image tokens")
         return {"image_embeds": embeds, "image_index": np.array(index, np.int64)}
@@ -1039,15 +1048,13 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
             case_name = case["name"] + label
             slot_ids = np.array(case["slot_ids"], dtype=np.int64)
             p, prompts, images = case["prefix_len"], case["prompts"], case["images"]
-            positions = []
-            for ids, specs in zip(prompts, images):
-                grids = [check_image(s, vp)[1] for s in specs]
-                positions.append(np.array(rope_positions(ids, grids, image_token_id, vp["merge_size"]), np.int64))
+            # [..., tokens]: [3, n] multimodal RoPE positions in format 2, [n] in format 3.
+            positions = [family.positions(ids, specs, vp, image_token_id) for ids, specs in zip(prompts, images)]
             # Prefix images are the leading images of every prompt.
             n_prefix = len(np.flatnonzero(np.diff(np.r_[0, np.array(prompts[0][:p]) == image_token_id]) == 1))
 
             feed = {"input_ids": np.array([prompts[0][:p]], dtype=np.int64), "lengths": np.array([p], dtype=np.int64),
-                    "offset": np.zeros(1, dtype=np.int64), "position_ids": positions[0][:, None, :p],
+                    "offset": np.zeros(1, dtype=np.int64), "position_ids": positions[0][..., None, :p],
                     "read_index": np.array([p - 1], dtype=np.int64), "slot_ids": slot_ids,
                     **image_feed([prompts[0][:p]], images[0][:n_prefix], p)}
             for spec in meta["past"]:
@@ -1057,9 +1064,9 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
 
             suffixes = [ids[p:] for ids in prompts]
             b, t = len(suffixes), max(len(s) for s in suffixes)
-            pos = np.zeros((3, b, t), np.int64)
+            pos = np.zeros(positions[0].shape[:-1] + (b, t), np.int64)
             for i, s in enumerate(suffixes):
-                pos[:, i, :len(s)] = positions[i][:, p:]
+                pos[..., i, :len(s)] = positions[i][..., p:]
             feed = {"input_ids": np.array([s + [0] * (t - len(s)) for s in suffixes], dtype=np.int64),
                     "lengths": np.array([len(s) for s in suffixes], dtype=np.int64),
                     "offset": np.full(b, p, dtype=np.int64), "position_ids": pos,
@@ -1069,7 +1076,8 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
             for name, cache in prefix_cache.items():
                 feed[name] = np.repeat(cache, b, axis=0)
             res = req.infer(feed)
-            got_slots, got_lse = res["slot_logits"], res["lse"]
+            got_slots = res["slot_logits"]
+            got_lse = res["lse"] if "lse" in {o.get_any_name() for o in req.model_outputs} else None
 
             n = case["n_options"]
             worst_dp, worst_logit, worst_lse = 0.0, 0.0, 0.0
@@ -1081,10 +1089,12 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
                     fail(f"{case_name} question {i}: top slot {pg.argmax()} != reference {pw.argmax()}")
                 worst_dp = max(worst_dp, float(np.abs(pw - pg).max()))
                 worst_logit = max(worst_logit, float(np.abs(want_logits - got_slots[i]).max()))
-                worst_lse = max(worst_lse, abs(row["lse"] - float(got_lse[i])))
+                if got_lse is not None:
+                    worst_lse = max(worst_lse, abs(row["lse"] - float(got_lse[i])))
             log(f"{case_name} fork exactness: max |dp| {worst_dp:.3e} (tolerance {tolerance:.0e}), "
-                f"max |dlogit| {worst_logit:.3e} over {len(slot_ids)} slots, max |dlse| {worst_lse:.3e}")
-            if not np.isfinite(got_slots).all() or not np.isfinite(got_lse).all():
+                f"max |dlogit| {worst_logit:.3e} over {len(slot_ids)} slots"
+                + (f", max |dlse| {worst_lse:.3e}" if got_lse is not None else ""))
+            if not np.isfinite(got_slots).all() or got_lse is not None and not np.isfinite(got_lse).all():
                 fail(f"{case_name}: non-finite outputs")
             if worst_dp > tolerance:
                 fail(f"{case_name}: max |dp| {worst_dp:.3e} exceeds {tolerance:.0e}")
@@ -1134,11 +1144,13 @@ def export(model, out: Path, slot_ids: list[int], vp: dict) -> None:
     write_meta(model.config, out, slot_ids, vp, "bf16")
 
 
-def compress_graph(src: Path, out: Path) -> None:
+def compress_graph(src: Path, out: Path, keep: list[str] | None = None) -> None:
+    """src's graph with INT8_ASYM weights, into out; keep: name patterns of MatMuls to leave alone."""
     import nncf
     import openvino as ov
 
-    model = nncf.compress_weights(ov.Core().read_model(src), mode=nncf.CompressWeightsMode.INT8_ASYM)
+    model = nncf.compress_weights(ov.Core().read_model(src), mode=nncf.CompressWeightsMode.INT8_ASYM,
+                                  ignored_scope=nncf.IgnoredScope(patterns=keep) if keep else None)
     ov.save_model(model, out, compress_to_fp16=False)
     del model
     gc.collect()
@@ -1173,8 +1185,9 @@ def compress(src: Path, out: Path) -> None:
     for f in src.iterdir():
         if f.stem not in graphs and f.name != "decide.json":
             shutil.copy2(f, out / f.name)
+    keep = family_of(meta.get("family", Qwen35.FAMILY)).UNQUANTISED
     for name in graphs:
-        compress_graph(src / f"{name}.xml", out / f"{name}.xml")
+        compress_graph(src / f"{name}.xml", out / f"{name}.xml", keep if name == "fork" else None)
     meta["weights"] = "int8"
     (out / "decide.json").write_text(json.dumps(meta) + "\n")
 
@@ -1233,13 +1246,63 @@ def layered_reference(src: Path, cases: list[dict], vp: dict) -> None:
     gc.collect()
 
 
-def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, remove_weights: bool) -> None:
+class Qwen35:
+    """The qwen3_5 family: decide model format 2, as the module docstring describes."""
+
+    FAMILY = "qwen3_5"
+    METADATA = METADATA
+    UNQUANTISED = None
+    TOKENIZER_PROBE, TOKENIZER_PROBE_IDS = TOKENIZER_PROBE, TOKENIZER_PROBE_IDS
+    validate = staticmethod(validate_qwen)
+    load_model = staticmethod(load_model)
+    reference = staticmethod(reference)
+    layered_reference = staticmethod(lambda src, cases, vp: layered_reference(src, cases, vp))
+    export = staticmethod(lambda model, out, slot_ids, vp: export(model, out, slot_ids, vp))
+
+    @staticmethod
+    def vision_params(processor: dict, src: Path) -> dict:
+        return vision_params(processor)
+
+    @staticmethod
+    def check_cases(tok, config: dict, vp: dict):
+        return check_cases(tok, config["image_token_id"], vp)
+
+    @staticmethod
+    def export_int8(src: Path, out: Path, slot_ids: list[int], vp: dict, remove: bool = False) -> None:
+        export_int8(src, out, slot_ids, vp)
+
+    @staticmethod
+    def vision_inputs(specs: list[dict], vp: dict) -> dict:
+        import numpy as np
+
+        images = [check_image(s, vp) for s in specs]
+        return {"pixel_values": np.concatenate([px for px, _ in images]),
+                "image_grid_thw": np.array([g for _, g in images], np.int64)}
+
+    @staticmethod
+    def positions(ids: list[int], specs: list[dict], vp: dict, image_token_id: int):
+        import numpy as np
+
+        grids = [check_image(s, vp)[1] for s in specs]
+        return np.array(rope_positions(ids, grids, image_token_id, vp["merge_size"]), np.int64)
+
+    @staticmethod
+    def check_compiled(ops, meta: dict) -> None:
+        want = sum(1 for p in meta["past"] if p["name"].endswith(".recurrent"))
+        fused = sum(1 for op in ops if op.get_rt_info()["layerType"].astype(str) == "GatedDeltaNet")
+        if fused != want:
+            fail(f"{fused} GatedDeltaNet nodes in the compiled model, want {want} (one per linear-attention layer)")
+        log(f"GatedDeltaNet fusion: {fused}/{want}")
+
+
+def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, remove_weights: bool,
+               check: bool = True) -> None:
     from transformers import AutoTokenizer
 
-    config = validate_source(src)
-    vp = vision_params(json.loads((src / "processor_config.json").read_text()))
+    config, family = validate_source(src)
+    vp = family.vision_params(json.loads((src / "processor_config.json").read_text()), src)
     tok = AutoTokenizer.from_pretrained(src, local_files_only=True)
-    slot_ids, cases = check_cases(tok, config["image_token_id"], vp)
+    slot_ids, cases = family.check_cases(tok, config, vp)
 
     out.mkdir(parents=True, exist_ok=True)
     import openvino as ov
@@ -1249,16 +1312,16 @@ def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, r
     del tok
 
     if weights == "bf16":
-        model = load_model(src)
+        model = family.load_model(src)
         for case in cases:
-            case["rows"] = reference(model, case, vp)
-        export(model, out, slot_ids, vp)
+            case["rows"] = family.reference(model, case, vp)
+        family.export(model, out, slot_ids, vp)
         del model
         tolerance = REAL_TOLERANCE
     else:
-        layered_reference(src, cases, vp)
+        family.layered_reference(src, cases, vp)
         log_peak("reference")
-        export_int8(src, out, slot_ids, vp)
+        family.export_int8(src, out, slot_ids, vp, remove_weights)
         tolerance = INT8_TOLERANCE
     gc.collect()
     log_peak("export")
@@ -1266,9 +1329,10 @@ def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, r
         for shard in src.glob("model*.safetensors"):
             shard.unlink()
 
-    for name in METADATA:
+    for name in family.METADATA:
         shutil.move(src / name, out / name)
-    spawn_check(out, cases, tolerance, tokenizer=True)
+    if check:
+        spawn_check(out, cases, tolerance, tokenizer=True)
     if reference_out:
         reference_out.write_text(json.dumps(cases))
 
@@ -1322,7 +1386,7 @@ def save_checkpoint(model, src: Path) -> None:
     save_file(state, src / "model.safetensors")
 
 
-def cmd_selftest() -> None:
+def cmd_selftest(families: list[str]) -> None:
     import copy
 
     import torch
@@ -1355,7 +1419,9 @@ def cmd_selftest() -> None:
          "n_options": 4},
     ]
 
-    for tied in (True, False):
+    if "gemma4" in families:
+        family_of("gemma4").selftest()
+    for tied in (True, False) if Qwen35.FAMILY in families else ():
         log(f"selftest: {'tied' if tied else 'untied'} LM head")
         model = tiny_model(tied)
         cases = copy.deepcopy(prompts)
@@ -1394,9 +1460,11 @@ def cmd_compare(a: Path, b: Path) -> None:
 
 def main() -> None:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    # gemma4 imports this module by name: run as a script, it must get this instance.
+    sys.modules.setdefault("decide_export", sys.modules[__name__])
     watch_anon()
     ap = argparse.ArgumentParser(prog="decide-export", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--version", action="version", version=f"decide-export {__version__} (format {FORMAT})")
+    ap.add_argument("--version", action="version", version=f"decide-export {__version__} (formats {FORMAT} and 3)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     ex = sub.add_parser("export", help="export a HF checkpoint directory to a decide model directory")
     ex.add_argument("--src", type=Path, required=True)
@@ -1406,11 +1474,15 @@ def main() -> None:
                     help="int8 quantizes the checkpoint as it loads, never holding the bf16 model")
     ex.add_argument("--remove-weights", action="store_true",
                     help="delete the checkpoint's safetensors once the IR is written, before the self-check")
+    ex.add_argument("--no-check", action="store_true",
+                    help="skip the self-check, which runs the whole IR: run `check` on --reference where it fits")
     co = sub.add_parser("compress", help="compress an exported model directory's weights to int8")
     co.add_argument("--model", type=Path, required=True)
     co.add_argument("--out", type=Path, required=True)
     co.add_argument("--reference", type=Path, required=True, help="export --reference of the model")
-    sub.add_parser("selftest", help="export a tiny random model and check it against transformers")
+    st = sub.add_parser("selftest", help="export tiny random models and check them against transformers")
+    st.add_argument("--family", action="append", choices=(Qwen35.FAMILY, "gemma4"),
+                    help="only this model family (repeatable); default all")
     cm = sub.add_parser("compare", help="compare the compressed weights of two int8 model directories, failing if they differ")
     cm.add_argument("a", type=Path)
     cm.add_argument("b", type=Path)
@@ -1421,11 +1493,11 @@ def main() -> None:
     ck.add_argument("--no-tokenizer", action="store_true")
     args = ap.parse_args()
     if args.cmd == "export":
-        cmd_export(args.src, args.out, args.reference, args.weights, args.remove_weights)
+        cmd_export(args.src, args.out, args.reference, args.weights, args.remove_weights, not args.no_check)
     elif args.cmd == "compress":
         cmd_compress(args.model, args.out, args.reference)
     elif args.cmd == "selftest":
-        cmd_selftest()
+        cmd_selftest(args.family or [Qwen35.FAMILY, "gemma4"])
     elif args.cmd == "compare":
         cmd_compare(args.a, args.b)
     else:
