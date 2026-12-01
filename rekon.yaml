@@ -2,7 +2,7 @@
 package:
   name: rekon
   version: "0.0.106"
-  epoch: 0 # use apps layout
+  epoch: 1 # single root module
   description: rekon framework apps (clock, blog, pkgupdate, veroso, wiki)
   copyright:
     - license: Apache-2.0
@@ -13,12 +13,10 @@ environment:
       - ca-certificates-bundle
       - go-1.27
 data:
-  - name: root-servers
+  - name: servers
     items:
       blog: ""
       clock: ""
-  - name: nested-servers
-    items:
       pkgupdate: ""
       veroso: ""
       wiki: ""
@@ -33,7 +31,7 @@ pipeline:
       mkdir -p "${{targets.destdir}}/usr/share/doc/rekon"
       cp -r README.md docs "${{targets.destdir}}/usr/share/doc/rekon/"
 subpackages:
-  - range: root-servers
+  - range: servers
     name: rekon-${{range.key}}
     description: rekon ${{range.key}} app
     pipeline:
@@ -44,23 +42,6 @@ subpackages:
           packages: ./apps/${{range.key}}
           output: rekon-${{range.key}}
           extra-args: -buildvcs=false
-    test:
-      pipeline:
-        - uses: test/help-check
-          with:
-            bins: |
-              rekon-${{range.key}}
-  - range: nested-servers
-    name: rekon-${{range.key}}
-    description: rekon ${{range.key}} app
-    pipeline:
-      - uses: go/build
-        with:
-          go-package: go-1.27
-          modroot: apps/${{range.key}}
-          packages: .
-          output: rekon-${{range.key}}
-          extra-args: -buildvcs=false -mod=mod
     test:
       pipeline:
         - uses: test/help-check
