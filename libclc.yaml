@@ -3,7 +3,7 @@ package:
   name: libclc
   # Tracks the Wolfi llvm-23 stream, matching spirv-llvm-translator and mesa-full.
   # datasource: wolfi-base packageName: llvm-23
-  version: "23.1.6"
+  version: "23.1.7"
   epoch: 0
   description: OpenCL C library implementation for the LLVM toolchain (LLVM 23)
   copyright:
@@ -26,7 +26,7 @@ pipeline:
   - uses: fetch
     with:
       uri: https://github.com/llvm/llvm-project/releases/download/llvmorg-${{package.version}}/llvm-project-${{package.version}}.src.tar.xz
-      expected-sha256: d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da
+      expected-sha256: dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
   - runs: |
       set -eu
       # Since LLVM 23 libclc builds one target per configure, taken from
