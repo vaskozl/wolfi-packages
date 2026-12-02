@@ -8,7 +8,7 @@
 package:
   name: baselabs-elephant-1-int8
   version: "20261120"
-  epoch: 1 # rebuild for decide-export 2.3.0
+  epoch: 2 # ship SHA256SUMS
   description: elephant-1 decide model (9B) as an OpenVINO fork graph and vision encoder, int8 weights
   copyright:
     - license: MIT
@@ -120,6 +120,9 @@ pipeline:
       install -Dm644 LICENSE "$lic/LICENSE"
       install -Dm644 NOTICE "$lic/NOTICE"
       install -Dm644 README.md "$lic/MODEL_CARD.md"
+  - uses: model/sha256sums
+    with:
+      model-dir: ${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}
 test:
   environment:
     contents:
@@ -142,6 +145,9 @@ test:
         for f in LICENSE NOTICE MODEL_CARD.md; do
           test -s "/usr/share/licenses/${{package.name}}/$f"
         done
+    - uses: test/sha256sums
+      with:
+        model-dir: /usr/share/decide/models/${{vars.model-dir}}
     - uses: test/decide-model
       with:
         model-dir: /usr/share/decide/models/${{vars.model-dir}}

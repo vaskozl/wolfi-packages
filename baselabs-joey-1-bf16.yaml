@@ -12,7 +12,7 @@
 package:
   name: baselabs-joey-1-bf16
   version: "20261029"
-  epoch: 6 # cut the int8 fork.bin into pieces
+  epoch: 7 # ship SHA256SUMS
   description: joey-1 decide model (2B) as an OpenVINO fork graph and vision encoder, bf16 weights
   copyright:
     - license: MIT
@@ -124,6 +124,9 @@ pipeline:
       # The model card is baselabs' only licence grant (MIT in its metadata).
       install -Dm644 README.md "$lic/MODEL_CARD.md"
       install -Dm644 LICENSE "$lic/LICENSE.Qwen3.5"
+  - uses: model/sha256sums
+    with:
+      model-dir: ${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}
 data:
   # The int8 fork.bin's pieces (decide-export split --parts), one package each.
   - name: int8-fork-pieces
@@ -163,6 +166,9 @@ subpackages:
           decide-export compare "${{targets.contextdir}}/usr/share/decide/models/${{vars.int8-model-dir}}" "$tmp/int8"
           rm -rf "$src" "$tmp"
       - runs: decide-export split --model "${{targets.contextdir}}/usr/share/decide/models/${{vars.int8-model-dir}}" --parts 2
+      - uses: model/sha256sums
+        with:
+          model-dir: ${{targets.contextdir}}/usr/share/decide/models/${{vars.int8-model-dir}}
     test:
       environment:
         contents:
@@ -186,6 +192,9 @@ subpackages:
             test ! -e fork.bin
             test -s "/usr/share/licenses/${{vars.int8-package}}/MODEL_CARD.md"
             test -s "/usr/share/licenses/${{vars.int8-package}}/LICENSE.Qwen3.5"
+        - uses: test/sha256sums
+          with:
+            model-dir: /usr/share/decide/models/${{vars.int8-model-dir}}
         - uses: test/decide-model
           with:
             model-dir: /usr/share/decide/models/${{vars.int8-model-dir}}
@@ -219,6 +228,9 @@ test:
         test -s "/usr/share/licenses/${{package.name}}/MODEL_CARD.md"
         test -s "/usr/share/licenses/${{package.name}}/LICENSE.Qwen3.5"
         grep -qF '"weights": "bf16"' decide.json
+    - uses: test/sha256sums
+      with:
+        model-dir: /usr/share/decide/models/${{vars.model-dir}}
     - uses: test/decide-model
       with:
         model-dir: /usr/share/decide/models/${{vars.model-dir}}

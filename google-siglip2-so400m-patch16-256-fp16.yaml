@@ -14,7 +14,7 @@
 package:
   name: google-siglip2-so400m-patch16-256-fp16
   version: "20250221"
-  epoch: 3 # rebuild for decide-export 2.3.0
+  epoch: 4 # ship SHA256SUMS
   description: SigLIP 2 So400m/16 256px image and text encoders as OpenVINO IR, fp16 weights
   copyright:
     - license: Apache-2.0
@@ -105,6 +105,9 @@ pipeline:
         --source "${{vars.source}}" --revision "${{vars.revision}}"
       # The model card carries the Apache-2.0 grant in its metadata.
       install -Dm644 README.md "${{targets.destdir}}/usr/share/licenses/${{package.name}}/MODEL_CARD.md"
+  - uses: model/sha256sums
+    with:
+      model-dir: ${{targets.destdir}}/usr/share/siglip/models/${{vars.model-dir}}
 test:
   environment:
     contents:
@@ -124,6 +127,9 @@ test:
         done
         grep -qF '"weights": "fp16"' siglip.json
         test -s "/usr/share/licenses/${{package.name}}/MODEL_CARD.md"
+    - uses: test/sha256sums
+      with:
+        model-dir: /usr/share/siglip/models/${{vars.model-dir}}
     - uses: test/siglip-model
       with:
         model-dir: /usr/share/siglip/models/${{vars.model-dir}}

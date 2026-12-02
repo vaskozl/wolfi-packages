@@ -11,7 +11,7 @@
 package:
   name: baselabs-groundhog-1-int8
   version: "20261129"
-  epoch: 1 # cut fork.bin into pieces
+  epoch: 2 # ship SHA256SUMS
   description: groundhog-1 decide model (26B-A4B MoE) as an OpenVINO fork graph and vision encoder, int8 weights
   copyright:
     - license: MIT
@@ -149,6 +149,9 @@ pipeline:
       install -Dm644 LICENSE "$lic/LICENSE"
       install -Dm644 NOTICE "$lic/NOTICE"
       install -Dm644 README.md "$lic/MODEL_CARD.md"
+  - uses: model/sha256sums
+    with:
+      model-dir: ${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}
   # No test: section: the smoke test needs more memory than the build node has, so the
   # package is checked here instead.
   - name: model directory holds the int8 IR, the tokenizer IR and the HF metadata

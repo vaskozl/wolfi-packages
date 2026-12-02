@@ -1,0 +1,17 @@
+name: Check a model directory against its SHA256SUMS
+
+inputs:
+  model-dir:
+    description: Installed model directory holding SHA256SUMS.
+    required: true
+
+pipeline:
+  - name: SHA256SUMS matches and lists every file in the model directory
+    runs: |
+      set -eu
+      cd "${{inputs.model-dir}}"
+      sha256sum -c SHA256SUMS
+      want=$(mktemp)
+      find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort > "$want"
+      cut -c67- SHA256SUMS | diff "$want" -
+      rm -f "$want"

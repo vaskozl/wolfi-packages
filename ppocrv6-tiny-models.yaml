@@ -5,7 +5,7 @@
 package:
   name: ppocrv6-tiny-models
   version: "3.9.2"
-  epoch: 0
+  epoch: 1 # ship SHA256SUMS
   description: PP-OCRv6 tiny text detector and multilingual recogniser (ONNX)
   copyright:
     - license: Apache-2.0
@@ -29,6 +29,9 @@ pipeline:
       install -d "${{targets.destdir}}/usr/share/ppocr"
       install -m644 PP-OCRv6_det_tiny.onnx "${{targets.destdir}}/usr/share/ppocr/det.onnx"
       install -m644 PP-OCRv6_rec_tiny.onnx "${{targets.destdir}}/usr/share/ppocr/rec.onnx"
+  - uses: model/sha256sums
+    with:
+      model-dir: ${{targets.destdir}}/usr/share/ppocr
 test:
   environment:
     contents:
@@ -37,6 +40,9 @@ test:
         - onnxruntime-dev
         - pkgconf
   pipeline:
+    - uses: test/sha256sums
+      with:
+        model-dir: /usr/share/ppocr
     - name: ONNX Runtime loads both models and finds the recogniser's character list
       runs: |
         set -eu

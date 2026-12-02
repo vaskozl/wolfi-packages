@@ -1,0 +1,25 @@
+name: Write a model directory's SHA256SUMS
+
+needs:
+  packages:
+    - busybox
+
+inputs:
+  model-dir:
+    description: |
+      Model directory to hash. Run this after every step that renames or rewrites
+      its files, and before subpackages move any of them out.
+    required: true
+
+pipeline:
+  - name: Hash every file in the model directory into SHA256SUMS
+    runs: |
+      set -eu
+      cd "${{inputs.model-dir}}"
+      rm -f SHA256SUMS
+      # Streams each file from disk, several at a time: a model is too big to hold in memory.
+      list=$(mktemp)
+      find . -type f -print0 | xargs -0 -r -n1 -P "$(nproc)" sha256sum > "$list"
+      sed 's|  \./|  |' "$list" | LC_ALL=C sort -k2 > SHA256SUMS
+      rm -f "$list"
+      test -s SHA256SUMS
