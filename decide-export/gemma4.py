@@ -4,25 +4,33 @@ block-bidirectional full attention, causal sliding-window attention and a slot_l
 Decide model format 3
 =====================
 
-Format 2 (decide_export.py) with the differences below; the call contract (prefix call with
-empty caches, tile its present.* to B rows, suffix call at offset = prefix length) is the same.
+Format 2 (decide_export.py) with the differences below. The call contract: a prefix call with
+empty caches (B=1, P=0), whose present.* are the prefix's caches, then a suffix call at offset =
+prefix length with those caches as past, untiled: one past serves all B rows.
 
 fork.xml inputs that differ:
   position_ids [B,T]  RoPE positions, offset + chunk index: Gemma 4 positions are 1-D and an
                       image token takes one position like a text token
-  past.L.key, past.L.value  [B,KV,P,D]  KV and D per layer (decide.json past)
+  past.L.key, past.L.value  [1,KV,P,D]  KV and D per layer (decide.json past), shared by
+                                       every row: row 0 is read whatever the batch
 
 Full-attention layers are as in format 2. A sliding-window layer (decide.json past entries
 with "window": W) holds in past the P rows right before offset, P <= min(offset, W-1), so past
 row j is P-j tokens before the chunk. Query i sees past row j iff P-j+i < W and P-j <= offset[b],
 and chunk key i' iff i' < lengths[b], i-i' < W and (i' <= i or both are tokens of one image, a
-run of image_token_id). present keeps the last min(P+T, W-1) rows, all a later query can see.
+run of image_token_id).
 
 Outputs:
   slot_logits [B,K]  final_logit_softcapping applied, computed in f32 from the unquantised
                      slot rows of the tied embedding: slot_ids must be ids of decide.json slot_ids
-  present.*          one per past.*
+  present.*          one per past.*, the chunk's own keys/values only, [B,KV,T,D], and of a
+                     sliding layer only its last min(T, W-1) rows: after a P=0 call that is the
+                     whole cache a later call needs, and a suffix call emits nothing past-sized
 There is no lse output: it would need the full-vocabulary head on every call.
+
+A model exported before the shared past (decide.json without "untiled_past": true) takes past
+at [B,KV,P,D], tiled from the prefix's present, and its present.* hold past and chunk, a
+sliding layer's trimmed to the last min(P+T, W-1) rows.
 
 vision.xml. L = patches, I = images; both dynamic.
   pixel_values [L,Ps*Ps*3] f32  the patches of every image, image after image, each image's
@@ -45,13 +53,14 @@ decide.json: {"format": 3, "family": "gemma4", "slot_ids": [...],
               "past": [{"name": "past.0.key", "shape": [1, KV, -1, D], "window": W}, ...],
               "hidden_size": H, "image_token_id": ..., "boi_token_id": ..., "eoi_token_id": ...,
               "weights": "bf16" or "int8",
+              "untiled_past": true,
               "vision": {"processor": "gemma4", "patch_size": Ps, "pooling_kernel_size": k,
                          "max_soft_tokens": n, "resample": "bicubic", "rescale_factor": ...}}
 
 MoE. Each layer's router (f32, unquantised) picks top_k of num_experts per token; the graph
-groups the (token, slot) pairs by expert with one NonZero per expert, runs each expert's
-gate/up/down matmuls on its rows only and scatters the weighted results back, so an expert no
-token picked runs on an empty batch.
+sorts the (token, slot) pairs by expert and runs each projection of all experts as one
+GroupedMatMul (opset17) over the sorted rows, then weights and sums each token's slots: a fixed
+handful of nodes per layer, and only routed rows are multiplied.
 """
 from __future__ import annotations
 
@@ -180,17 +189,21 @@ def set_tensors(module, prefix: str, load) -> None:
         module.get_submodule(owner)._buffers[attr] = load(prefix + name, b)
 
 
-def load_tensors(model, ckpt, want) -> None:
+def load_tensors(model, ckpt, want, store=None) -> None:
+    """Load the tensors want(name, tensor) selects, through store if given."""
+    import torch
+
     for name, t in list(model.named_parameters()) + list(persistent_buffers(model)):
         if want(name, t):
             owner, _, attr = name.rpartition(".")
             sub = model.get_submodule(owner)
+            t = ckpt.get(name)
+            if store is not None:
+                t = store(t)
             if attr in sub._buffers:
-                sub._buffers[attr] = ckpt.get(name)
+                sub._buffers[attr] = t
             else:
-                import torch
-
-                setattr(sub, attr, torch.nn.Parameter(ckpt.get(name), requires_grad=False))
+                setattr(sub, attr, torch.nn.Parameter(t, requires_grad=False))
 
 
 def unload(module) -> None:
@@ -261,18 +274,57 @@ def past_specs(tc) -> list[tuple[str, list[int], int | None]]:
     return specs
 
 
-def expert_linears(experts):
-    """Per-expert gate/up and down nn.Linear views of the stacked expert weights, so each
-    traces as its own 16-bit (or int8) constant and only its rows are multiplied."""
-    import torch
+_grouped = None
 
-    gate_up, down = torch.nn.ModuleList(), torch.nn.ModuleList()
-    for e in range(experts.num_experts):
-        for lst, w in ((gate_up, experts.gate_up_proj[e]), (down, experts.down_proj[e])):
-            lin = torch.nn.Linear(w.shape[1], w.shape[0], bias=False, device="meta")
-            lin.weight = torch.nn.Parameter(w, requires_grad=False)
-            lst.append(lin)
-    return gate_up, down
+
+def grouped_modules():
+    """GroupedLinear, one projection of every expert as stacked [E,N,K] weights (u8 with per-row
+    scale and zero point when quantized), and the extensions that trace it, without computing it,
+    as one opset17 GroupedMatMul: x [R,K] holds rows sorted by expert, offsets [E] each expert's
+    end row. The CPU plugin runs it as one GatherMatmul over the routed rows only."""
+    global _grouped
+    if _grouped is not None:
+        return _grouped
+    import openvino as ov
+    import openvino.opset14 as ops
+    import openvino.opset17 as ops17
+    import torch
+    from openvino.frontend.pytorch import ConversionExtension, ModuleExtension
+
+    class GroupedLinear(torch.nn.Module):
+        def __init__(self, weight, scale=None, zero_point=None):
+            super().__init__()
+            self.register_buffer("w", weight)
+            self.register_buffer("scale", scale)
+            self.register_buffer("zp", zero_point)
+
+        def forward(self, x, offsets):
+            raise NotImplementedError("GroupedLinear is only traced")
+
+    def evaluate(m, x, *_):
+        return torch.zeros(x.shape[0], m.w.shape[1])
+
+    def call(m, op, x, offsets):
+        return op(x, m.w, offsets) if m.scale is None else op(x, m.w, offsets, m.scale, m.zp)
+
+    def convert(ctx):
+        x, w, offsets = (ctx.get_input(i) for i in range(3))
+        if ctx.get_input_size() == 5:
+            scale, zp = ctx.get_input(3), ctx.get_input(4)
+            w = ops.multiply(ops.subtract(ops.convert(w, ov.Type.f16), ops.convert(zp, ov.Type.f16)),
+                             ops.convert(scale, ov.Type.f16))
+        return [ops17.grouped_matmul(x, ops.convert(w, ov.Type.f32), offsets).output(0)]
+
+    _grouped = GroupedLinear, [ModuleExtension(GroupedLinear, "GroupedLinearOp", evaluate=evaluate, convert=call),
+                               ConversionExtension("GroupedLinearOp", convert)]
+    return _grouped
+
+
+def grouped_experts(experts):
+    GroupedLinear, _ = grouped_modules()
+    # Detached: the 16-bit tracing patch replaces the data of the experts module's parameters
+    # with f32 copies.
+    return GroupedLinear(experts.gate_up_proj.detach()), GroupedLinear(experts.down_proj.detach())
 
 
 class TextLM:
@@ -288,14 +340,14 @@ class TextLM:
             embed = torch.nn.Embedding(w.shape[0], w.shape[1], device="meta")
             embed.weight = w
         self.embed = embed
-        self.experts = experts or [expert_linears(layer.experts) for layer in self.model.layers]
+        self.experts = experts or [grouped_experts(layer.experts) for layer in self.model.layers]
         self.slot_rows = slot_rows
 
 
 def make_fork(lm: TextLM, slot_ids: list[int], image_token_id: int):
     import torch
     import torch.nn.functional as F
-    from transformers.models.gemma4.modeling_gemma4 import apply_rotary_pos_emb, repeat_kv
+    from transformers.models.gemma4.modeling_gemma4 import apply_rotary_pos_emb
 
     tc = lm.config
     m = lm.model
@@ -303,6 +355,7 @@ def make_fork(lm: TextLM, slot_ids: list[int], image_token_id: int):
     n_layers = len(tc.layer_types)
     softcap = tc.final_logit_softcapping
     top_k = tc.top_k_experts
+    n_experts = tc.num_experts
     scale = embed_scale(tc)
     neg = torch.finfo(torch.float32).min
     if lm.slot_rows is None:
@@ -311,20 +364,30 @@ def make_fork(lm: TextLM, slot_ids: list[int], image_token_id: int):
         slot_rows = lm.slot_rows
 
     def attention(sa, x, cos, sin, past_k, past_v, bias, rows):
+        """Attention over the past, shared by all rows, and the chunk. Each KV head's past meets
+        the queries of all its heads in all rows in one matmul, so the past is never tiled to the
+        batch or repeated to the query heads. Returns the chunk's k and v."""
         b, t, _ = x.shape
         hd = sa.head_dim
         k = sa.k_proj(x).view(b, t, -1, hd)
         v = sa.v_proj(x).view(b, t, -1, hd) if sa.v_proj is not None else k
         k = apply_rotary_pos_emb(sa.k_norm(k), cos, sin, unsqueeze_dim=2).transpose(1, 2)
         v = sa.v_norm(v).transpose(1, 2)
-        k = torch.cat([past_k, k], dim=2)
-        v = torch.cat([past_v, v], dim=2)
         if rows is not None:
             x, cos, sin, bias = (s.gather(1, rows[:, :, None].expand(b, 1, s.shape[-1])) for s in (x, cos, sin, bias))
         tq = x.shape[1]
         q = apply_rotary_pos_emb(sa.q_norm(sa.q_proj(x).view(b, tq, -1, hd)), cos, sin, unsqueeze_dim=2).transpose(1, 2)
-        o = F.scaled_dot_product_attention(q, repeat_kv(k, sa.num_key_value_groups), repeat_kv(v, sa.num_key_value_groups),
-                                           attn_mask=bias[:, None], scale=sa.scaling)
+        kv, g, p = k.shape[1], sa.num_key_value_groups, past_k.shape[2]
+        # [B,KV,G*Tq,D]: query head h is KV head h // G's, as repeat_kv has it.
+        q = q.reshape(b, kv, g * tq, hd)
+        q_past = q.transpose(0, 1).reshape(kv, b * g * tq, hd)
+        s_past = (q_past @ past_k[0].transpose(1, 2)).reshape(kv, b, g * tq, p).transpose(0, 1)
+        s = torch.cat([s_past, q @ k.transpose(2, 3)], dim=3) * sa.scaling
+        s = s.reshape(b, kv, g, tq, p + t) + bias[:, None, None]
+        w = F.softmax(s, dim=-1).reshape(b, kv, g * tq, p + t)
+        w_past = w[..., :p].transpose(0, 1).reshape(kv, b * g * tq, p)
+        o = (w_past @ past_v[0]).reshape(kv, b, g * tq, hd).transpose(0, 1) + w[..., p:] @ v
+        o = o.reshape(b, kv * g, tq, hd)
         return sa.o_proj(o.transpose(1, 2).reshape(b, tq, -1)), k, v
 
     class Router(torch.nn.Module):
@@ -347,14 +410,12 @@ def make_fork(lm: TextLM, slot_ids: list[int], image_token_id: int):
         flat = residual.reshape(-1, shape[-1])
         weights, index = router(flat)
         x = layer.pre_feedforward_layernorm_2(flat)
-        act = layer.experts.act_fn
-        outs, pairs = [], []
-        for e, (gu, dn) in enumerate(zip(gate_up, down)):
-            pair = (index == e).nonzero()[:, 0]
-            g, u = gu(x.index_select(0, torch.div(pair, top_k, rounding_mode="floor"))).chunk(2, dim=-1)
-            outs.append(dn(act(g) * u) * weights.index_select(0, pair)[:, None])
-            pairs.append(pair)
-        y = torch.zeros(index.shape[0], shape[-1], dtype=x.dtype).index_copy(0, torch.cat(pairs), torch.cat(outs))
+        # The (token, slot) pairs sorted by expert, so each projection is one grouped matmul.
+        order = torch.argsort(index)
+        offsets = (index[:, None] == torch.arange(n_experts)).sum(0).cumsum(0)
+        g, u = gate_up(x.index_select(0, torch.div(order, top_k, rounding_mode="floor")), offsets).chunk(2, dim=-1)
+        y = down(layer.experts.act_fn(g) * u, offsets) * weights.index_select(0, order)[:, None]
+        y = torch.zeros(index.shape[0], shape[-1], dtype=x.dtype).index_copy(0, order, y)
         return layer.post_feedforward_layernorm_2(y.view(-1, top_k, shape[-1]).sum(1).reshape(shape))
 
     class SlotHead(torch.nn.Module):
@@ -494,7 +555,15 @@ def convert(lm: TextLM, out: Path, slot_ids: list[int], image_token_id: int, wei
     tc = lm.config
     specs = past_specs(tc)
     fork = make_fork(lm, slot_ids, image_token_id)
+    # The 16-bit tracing patch casts the 16-bit buffers of modules it does not know to f32 in
+    # memory: the stacked experts are hidden from it.
+    grouped = [mod for mod in fork.modules() if isinstance(mod, grouped_modules()[0])]
+    held = [dict(mod._buffers) for mod in grouped]
+    for mod in grouped:
+        mod._buffers.clear()
     getattr(patch_model, "__make_16bit_traceable")(fork)
+    for mod, buffers in zip(grouped, held):
+        mod._buffers.update(buffers)
     for mod in fork.modules():
         if hasattr(mod, "_scale"):
             mod._scale.data = mod._scale.data.half()
@@ -517,7 +586,7 @@ def convert(lm: TextLM, out: Path, slot_ids: list[int], image_token_id: int, wei
     with torch.no_grad():
         model = ov.convert_model(fork, example_input=tuple(example),
                                  input=[(ov.PartialShape(s), ty) for s, ty in zip(shapes, types)],
-                                 extension=de.int8_decompress_extensions() if weights == "int8" else None)
+                                 extension=grouped_modules()[1] + (de.int8_decompress_extensions() if weights == "int8" else []))
     log_peak("convert")
     de.name_ports(model, names, ["slot_logits"] + ["present" + n[len("past"):] for n, _, _ in specs])
 
@@ -530,6 +599,9 @@ def convert(lm: TextLM, out: Path, slot_ids: list[int], image_token_id: int, wei
         model.set_rt_info(str(de.DQ_GROUP_SIZE), ["runtime_options", "DYNAMIC_QUANTIZATION_GROUP_SIZE"])
     out.mkdir(parents=True, exist_ok=True)
     ov.save_model(model, out / "fork.xml", compress_to_fp16=False)
+    # The tracing patch leaves its per-module trampolines alive for the process: drop the weights
+    # they reach, so the scratch store can go.
+    unload(fork)
     del model, fork
     log(f"fork.bin: {de.size_digest(out / 'fork.bin')}")
 
@@ -562,7 +634,8 @@ def write_meta(config, out: Path, slot_ids: list[int], vp: dict, weights: str) -
         past.append({"name": name, "shape": shape, **({"window": window} if window else {})})
     meta = {"format": FORMAT, "family": FAMILY, "slot_ids": slot_ids, "past": past, "hidden_size": tc.hidden_size,
             "image_token_id": config.image_token_id, "boi_token_id": config.boi_token_id,
-            "eoi_token_id": config.eoi_token_id, "vision": vp, "weights": weights}
+            "eoi_token_id": config.eoi_token_id, "vision": vp, "weights": weights,
+            "untiled_past": True}
     (out / "decide.json").write_text(json.dumps(meta) + "\n")
 
 
@@ -573,8 +646,8 @@ def export(model, out: Path, slot_ids: list[int], vp: dict) -> None:
 
 
 class Store:
-    """u8 tensors in files under dir, mapped copy-on-write: their pages are clean file pages,
-    which the kernel can drop, so the quantized model is never resident as a whole."""
+    """Tensors in files under dir, mapped copy-on-write: their pages are clean file pages,
+    which the kernel can drop, so the model is never resident as a whole."""
 
     def __init__(self, dir: Path):
         self.dir, self.n = dir, 0
@@ -583,27 +656,22 @@ class Store:
         import numpy as np
         import torch
 
-        path = self.dir / f"{self.n}.u8"
+        path = self.dir / f"{self.n}.bin"
         self.n += 1
-        a = t.contiguous().numpy()
+        t = t.contiguous()
+        # numpy has no bfloat16: its bits go through as int16.
+        a = (t.view(torch.int16) if t.dtype == torch.bfloat16 else t).numpy()
         with open(path, "wb") as f:
-            f.write(a.tobytes())
+            f.write(a.data)
             os.fsync(f.fileno())
-        del a
-        return torch.from_numpy(np.memmap(path, dtype=np.uint8, mode="c", shape=tuple(t.shape)))
+        return torch.from_numpy(np.memmap(path, dtype=a.dtype, mode="c", shape=a.shape)).view(t.dtype)
 
 
-def int8_lm(src: Path, store: Store, slot_ids: list[int], remove: bool):
-    """The text model with NNCF INT8_ASYM weights, quantized tensor by tensor as the checkpoint
-    is read and kept in store's files. The router, norms and slot rows stay unquantised."""
+def stored_lm(src: Path, store: Store, slot_ids: list[int], remove: bool, weights: str):
+    """The text model with its embedding, dense projections and experts read tensor by tensor
+    into store's files, in bf16 or quantized to NNCF INT8_ASYM. The router, norms and slot rows
+    stay unquantised and in memory."""
     import torch
-
-    Int8Weight, Int8Linear, Int8Embedding, _ = de.int8_modules()
-
-    def int8(w, shared=False):
-        q = Int8Weight(w, shared=shared)
-        q._buffers["weight"] = store(q.weight)
-        return q
 
     model, ckpt = meta_model(src)
     ckpt.remove = remove
@@ -618,6 +686,20 @@ def int8_lm(src: Path, store: Store, slot_ids: list[int], remove: bool):
     for name in list(ckpt.index):
         if name.startswith(("model.vision_tower.", "model.embed_vision.")):
             ckpt.done(name)
+    if weights == "bf16":
+        load_tensors(model, ckpt, lambda _, t: id(t) in heavy, store)
+        experts = [grouped_experts(layer.experts) for layer in text.layers]
+        # Dropped, or the 16-bit tracing patch would cast them to f32 in memory.
+        for layer in text.layers:
+            layer.experts.gate_up_proj = layer.experts.down_proj = None
+        return TextLM(finish_model(model), experts=experts)
+
+    Int8Weight, Int8Linear, Int8Embedding, _ = de.int8_modules()
+
+    def int8(w, shared=False):
+        q = Int8Weight(w, shared=shared)
+        q._buffers["weight"] = store(q.weight)
+        return q
 
     w = ckpt.get("model.language_model.embed_tokens.weight")
     slot_rows = w[slot_ids].float()
@@ -628,6 +710,7 @@ def int8_lm(src: Path, store: Store, slot_ids: list[int], remove: bool):
         w = ckpt.get(f"model.language_model.layers.{name}.weight")
         setattr(text.layers.get_submodule(owner), attr, Int8Linear(int8(w), mod.bias))
         del w
+    GroupedLinear, _ = grouped_modules()
     experts = []
     for i, layer in enumerate(text.layers):
         pair = []
@@ -638,10 +721,7 @@ def int8_lm(src: Path, store: Store, slot_ids: list[int], remove: bool):
             n, rows, cols = w.shape
             q, scale, zp = de.quantize_int8(w.reshape(n * rows, cols))
             del w
-            q = store(q).view(n, rows, cols)
-            scale, zp = scale.view(n, rows, 1), zp.view(n, rows, 1)
-            pair.append(torch.nn.ModuleList(Int8Linear(Int8Weight(None, quantized=(q[e], scale[e], zp[e])), None)
-                                            for e in range(n)))
+            pair.append(GroupedLinear(store(q).view(n, rows, cols), scale.view(n, rows, 1), zp.view(n, rows, 1)))
             gc.collect()
         experts.append(pair)
         layer.experts.gate_up_proj = layer.experts.down_proj = None
@@ -649,26 +729,36 @@ def int8_lm(src: Path, store: Store, slot_ids: list[int], remove: bool):
     return TextLM(finish_model(model), embed=embed, experts=experts, slot_rows=slot_rows)
 
 
-def export_int8(src: Path, out: Path, slot_ids: list[int], vp: dict, remove: bool = False) -> None:
-    """The int8 model directory straight from the checkpoint: the fork quantized on load into
-    a scratch store next to out, the small vision encoder exported in bf16 and compressed."""
+def export_stored(src: Path, out: Path, slot_ids: list[int], vp: dict, weights: str, remove: bool) -> None:
+    """A model directory straight from the checkpoint: the fork's weights read (int8: and
+    quantized) into a scratch store next to out, the small vision encoder exported in bf16
+    (int8: and compressed)."""
     model, ckpt = meta_model(src)
     load_tensors(model, ckpt, lambda name, _: name.startswith(("model.vision_tower.", "model.embed_vision.")))
     model = finish_model(model)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        convert_vision(model, Path(tmp))
+        convert_vision(model, Path(tmp) if weights == "int8" else out)
         config = model.config
         del model, ckpt
         gc.collect()
-        de.compress_graph(Path(tmp) / "vision.xml", out / "vision.xml")
+        if weights == "int8":
+            de.compress_graph(Path(tmp) / "vision.xml", out / "vision.xml")
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".decide-export-store.") as tmp:
-        lm = int8_lm(src, Store(Path(tmp)), slot_ids, remove)
-        log_peak("quantize")
-        convert(lm, out, slot_ids, config.image_token_id, "int8")
+        lm = stored_lm(src, Store(Path(tmp)), slot_ids, remove, weights)
+        log_peak("store")
+        convert(lm, out, slot_ids, config.image_token_id, weights)
         del lm
         gc.collect()
-    write_meta(config, out, slot_ids, vp, "int8")
+    write_meta(config, out, slot_ids, vp, weights)
+
+
+def export_int8(src: Path, out: Path, slot_ids: list[int], vp: dict, remove: bool = False) -> None:
+    export_stored(src, out, slot_ids, vp, "int8", remove)
+
+
+def export_bf16(src: Path, out: Path, slot_ids: list[int], vp: dict, remove: bool = False) -> None:
+    export_stored(src, out, slot_ids, vp, "bf16", remove)
 
 
 # --- images and prompts --------------------------------------------------------------------
@@ -736,8 +826,17 @@ def positions(ids: list[int], specs: list[dict], vp: dict, image_token_id: int):
     return np.arange(len(ids), dtype=np.int64)
 
 
-def check_compiled(ops, meta: dict) -> None:
-    pass
+def check_compiled(ops, meta: dict, precision: str) -> None:
+    want = len(meta["past"])
+    grouped = [op for op in ops if op.get_rt_info()["layerType"].astype(str) == "GatherMatmul"]
+    if len(grouped) != want:
+        fail(f"{len(grouped)} GatherMatmul nodes in the compiled model, want {want} (gate_up and down per layer)")
+    # A bf16 runtime that folded the weights' decompression would hold the experts in f32 instead.
+    weights = [op.input_value(1).get_node().get_rt_info() for op in grouped]
+    kinds = sorted({f"{w['layerType'].astype(str)} {w['outputPrecisions'].astype(str)}" for w in weights})
+    log(f"grouped experts: {len(grouped)}/{want} GatherMatmul at {precision}, weights from {', '.join(kinds)}")
+    if precision == "bf16" and meta["weights"] == "bf16" and any(not k.endswith(" bf16") for k in kinds):
+        fail(f"GatherMatmul weights are {', '.join(kinds)} at bf16 inference precision, want bf16")
 
 
 # --- reference ---------------------------------------------------------------------------
@@ -920,11 +1019,11 @@ def selftest() -> None:
         del model, reference_model
         gc.collect()
         de.spawn_check(out / "bf16", cases, de.SELFTEST_TOLERANCE, tokenizer=False)
-        de.compress(out / "bf16", out / "int8")
-        de.spawn_check(out / "int8", cases, de.SELFTEST_INT8_TOLERANCE, tokenizer=False)
+        export_bf16(out / "src", out / "bf16-load", slot_ids, vp)
+        if (out / "bf16" / "fork.bin").read_bytes() != (out / "bf16-load" / "fork.bin").read_bytes():
+            fail("the file-backed bf16 fork.bin differs from the in-memory export's")
+        log("file-backed bf16 export: fork.bin identical to the in-memory export's")
         export_int8(out / "src", out / "int8-load", slot_ids, vp, remove=True)
         if list((out / "src").glob("*.safetensors")):
             fail("export_int8 left a shard it had read in full")
-        if not de.compare_int8(out / "int8", out / "int8-load"):
-            fail("quantize-on-load weights differ from nncf.compress_weights'")
         de.spawn_check(out / "int8-load", cases, de.SELFTEST_INT8_TOLERANCE, tokenizer=False)

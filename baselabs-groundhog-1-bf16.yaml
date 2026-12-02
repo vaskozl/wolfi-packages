@@ -1,18 +1,17 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/chainguard-dev/melange/refs/heads/main/pkg/config/schema.json
 # groundhog-1 decide model (Gemma 4 26B-A4B mixture-of-experts finetune, tied LM head),
 # exported at build time to an OpenVINO fork graph and vision encoder by decide-export
-# (decide model format 3), with int8 weights quantized as the checkpoint loads into
-# file-backed scratch, so neither the bf16 nor the int8 model is ever resident. The weights
-# are pinned by HF commit (vars.revision), so there is no renovate tracking and no bump bot;
-# that is also why the fetch URIs interpolate ${{vars.revision}}. Re-exporting the same
-# weights bumps epoch.
+# (decide model format 3, untiled past), with its bf16 weights read as the checkpoint loads
+# into file-backed scratch, so the model is never resident. The weights are pinned by HF
+# commit (vars.revision), so there is no renovate tracking and no bump bot; that is also why
+# the fetch URIs interpolate ${{vars.revision}}. Re-exporting the same weights bumps epoch.
 # fork.bin ships cut into pieces, a package each (data fork-pieces): whole, it is past
 # apko's 16 GiB file and ghcr.io's 10 GB layer limits.
 package:
-  name: baselabs-groundhog-1-int8
+  name: baselabs-groundhog-1-bf16
   version: "20261129"
-  epoch: 1 # cut fork.bin into pieces
-  description: groundhog-1 decide model (26B-A4B MoE) as an OpenVINO fork graph and vision encoder, int8 weights
+  epoch: 0
+  description: groundhog-1 decide model (26B-A4B MoE) as an OpenVINO fork graph and vision encoder, bf16 weights
   copyright:
     - license: MIT
     - license: Apache-2.0
@@ -20,7 +19,7 @@ package:
   # runtime exists only on x86_64.
   target-architecture:
     - x86_64
-  # Export only: running the ~25 GiB int8 fork graph takes more memory than the build
+  # Export only: running the ~49 GiB bf16 fork graph takes more memory than the build
   # node has, so the self-check and the smoke test are left to the node that serves it.
   resources:
     cpu: "4"
@@ -35,6 +34,13 @@ package:
       - ${{package.name}}-fork-0=${{package.full-version}}
       - ${{package.name}}-fork-1=${{package.full-version}}
       - ${{package.name}}-fork-2=${{package.full-version}}
+      - ${{package.name}}-fork-3=${{package.full-version}}
+      - ${{package.name}}-fork-4=${{package.full-version}}
+      - ${{package.name}}-fork-5=${{package.full-version}}
+      - ${{package.name}}-fork-6=${{package.full-version}}
+      - ${{package.name}}-fork-7=${{package.full-version}}
+      - ${{package.name}}-fork-8=${{package.full-version}}
+      - ${{package.name}}-fork-9=${{package.full-version}}
 vars:
   revision: f4e4a46e0f7f14499dc1e5b080e3b50f2333ded8
 var-transforms:
@@ -46,7 +52,7 @@ environment:
   contents:
     packages:
       - busybox
-      - decide-export>=2.4.0
+      - decide-export>=2.5.0
   environment:
     # wget's default dot progress for multi-GB weights overflows the 4 MiB CI job log.
     WGETRC: /home/build/.wgetrc
@@ -138,30 +144,34 @@ pipeline:
       timeout: 120
   - runs: |
       set -eu
-      # --remove-weights deletes each checkpoint shard (53 GB in all) once the int8 pass has read
-      # it, which keeps the workspace near 80 GB (checkpoint, int8 scratch store, fork.bin).
-      # check-reference.json is the input of `decide-export check --tolerance 5e-2`.
+      # --remove-weights deletes each checkpoint shard (53 GB in all) once it is read into the
+      # scratch store; the workspace peaks near 105 GB (scratch store, fork.bin) as fork.bin is
+      # written. check-reference.json is the input of `decide-export check --tolerance 2e-2`.
       out="${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}"
-      decide-export export --weights int8 --remove-weights --no-check --src . --out "$out" \
+      decide-export export --weights bf16 --remove-weights --no-check --src . --out "$out" \
         --reference "$out/check-reference.json"
-      decide-export split --model "$out" --parts 3
+      decide-export split --model "$out" --parts 10
       lic="${{targets.destdir}}/usr/share/licenses/${{package.name}}"
       install -Dm644 LICENSE "$lic/LICENSE"
       install -Dm644 NOTICE "$lic/NOTICE"
       install -Dm644 README.md "$lic/MODEL_CARD.md"
   # No test: section: the smoke test needs more memory than the build node has, so the
   # package is checked here instead.
-  - name: model directory holds the int8 IR, the tokenizer IR and the HF metadata
+  - name: model directory holds the bf16 IR, the tokenizer IR and the HF metadata
     runs: |
       set -eu
       cd "${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}"
-      for f in fork.xml fork.bin.0 fork.bin.1 fork.bin.2 vision.xml vision.bin openvino_tokenizer.xml openvino_tokenizer.bin decide.json \
+      for i in 0 1 2 3 4 5 6 7 8 9; do
+        test -s "fork.bin.$i"
+      done
+      for f in fork.xml vision.xml vision.bin openvino_tokenizer.xml openvino_tokenizer.bin decide.json \
         config.json tokenizer.json tokenizer_config.json chat_template.jinja readout.json generation_config.json \
         processor_config.json gemma_image.json check-reference.json; do
         test -s "$f"
       done
-      grep -qF '"weights": "int8"' decide.json
-      grep -qF '"fork_bin": ["fork.bin.0", "fork.bin.1", "fork.bin.2"]' decide.json
+      grep -qF '"weights": "bf16"' decide.json
+      grep -qF '"untiled_past": true' decide.json
+      grep -qF '"fork_bin": ["fork.bin.0", "fork.bin.1", "fork.bin.2", "fork.bin.3", "fork.bin.4", "fork.bin.5", "fork.bin.6", "fork.bin.7", "fork.bin.8", "fork.bin.9"]' decide.json
       test ! -e fork.bin
       for f in LICENSE NOTICE MODEL_CARD.md; do
         test -s "${{targets.destdir}}/usr/share/licenses/${{package.name}}/$f"
@@ -173,10 +183,17 @@ data:
       "0": ""
       "1": ""
       "2": ""
+      "3": ""
+      "4": ""
+      "5": ""
+      "6": ""
+      "7": ""
+      "8": ""
+      "9": ""
 subpackages:
   - range: fork-pieces
     name: ${{package.name}}-fork-${{range.key}}
-    description: Piece ${{range.key}} of the groundhog-1 int8 decide model's fork.bin
+    description: Piece ${{range.key}} of the groundhog-1 bf16 decide model's fork.bin
     pipeline:
       - runs: |
           set -eu

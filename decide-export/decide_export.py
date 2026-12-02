@@ -106,7 +106,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"
 FORMAT = 2
 
 LINEAR, FULL = "linear_attention", "full_attention"
@@ -1017,10 +1017,11 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
     f32 = {"INFERENCE_PRECISION_HINT": "f32"}
     vision = core.compile_model(core.read_model(model_dir / "vision.xml"), "CPU", f32).create_infer_request()
 
-    def fork_request(config: dict):
+    def fork_request(config: dict, label: str = ""):
         compiled = core.compile_model(core.read_model(model_dir / "fork.xml"), "CPU", config)
+        log_peak(f"compile{label}")
         ops = compiled.get_runtime_model().get_ordered_ops()
-        family.check_compiled(ops, meta)
+        family.check_compiled(ops, meta, compiled.get_property("INFERENCE_PRECISION_HINT").to_string())
         if meta["weights"] == "int8":
             counts = {}
             for op in ops:
@@ -1050,8 +1051,8 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
         e = np.exp(x - x.max())
         return e / e.sum()
 
-    def run_cases(req, label: str) -> None:
-        for case in cases:
+    def run_cases(req, label: str, tolerance: float = tolerance) -> None:
+        for n_case, case in enumerate(cases):
             case_name = case["name"] + label
             slot_ids = np.array(case["slot_ids"], dtype=np.int64)
             p, prompts, images = case["prefix_len"], case["prompts"], case["images"]
@@ -1067,6 +1068,8 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
             for spec in meta["past"]:
                 feed[spec["name"]] = np.zeros([0 if d == -1 else d for d in spec["shape"]], dtype=np.float32)
             res = req.infer(feed)
+            if n_case == 0:
+                log_peak(f"first call{label}")
             prefix_cache = {spec["name"]: res["present" + spec["name"][len("past"):]].copy() for spec in meta["past"]}
 
             suffixes = [ids[p:] for ids in prompts]
@@ -1081,7 +1084,7 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
                     "slot_ids": slot_ids,
                     **image_feed(suffixes, [s for specs in images for s in specs[n_prefix:]], t)}
             for name, cache in prefix_cache.items():
-                feed[name] = np.repeat(cache, b, axis=0)
+                feed[name] = cache if meta.get("untiled_past") else np.repeat(cache, b, axis=0)
             res = req.infer(feed)
             got_slots = res["slot_logits"]
             got_lse = res["lse"] if "lse" in {o.get_any_name() for o in req.model_outputs} else None
@@ -1107,6 +1110,15 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
                 fail(f"{case_name}: max |dp| {worst_dp:.3e} exceeds {tolerance:.0e}")
 
     if meta["weights"] != "int8":
+        # The bf16 runtime first, as served on bf16 CPUs: it shows whether the 16-bit weights
+        # stay 16-bit. Its activations round to bf16, so it must only agree on the top slot.
+        if "BF16" in core.get_property("CPU", "OPTIMIZATION_CAPABILITIES"):
+            req = fork_request({"INFERENCE_PRECISION_HINT": "bf16"}, " (bf16)")
+            run_cases(req, " (bf16)", float("inf"))
+            del req
+            gc.collect()
+        else:
+            log("CPU has no bf16: the bf16 runtime pass is skipped")
         run_cases(fork_request(f32), "")
     else:
         # Dynamic quantization needs VNNI; without it the forced run measures the plain int8 path.
@@ -1114,7 +1126,7 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
                           if line.startswith("flags")), []))
         log(f"CPU VNNI: avx_vnni {'avx_vnni' in flags}, avx512_vnni {'avx512_vnni' in flags}")
         for label, dq in (("", 0), (f" (dynamic quantization {DQ_GROUP_SIZE})", DQ_GROUP_SIZE)):
-            req = fork_request({**f32, "DYNAMIC_QUANTIZATION_GROUP_SIZE": dq})
+            req = fork_request({**f32, "DYNAMIC_QUANTIZATION_GROUP_SIZE": dq}, label)
             run_cases(req, label)
             del req
             gc.collect()
@@ -1187,6 +1199,8 @@ def compress(src: Path, out: Path) -> None:
     meta = json.loads((src / "decide.json").read_text())
     if meta.get("weights") != "bf16":
         fail(f"{src} has {meta.get('weights')!r} weights, not bf16")
+    if meta.get("family") == "gemma4":
+        fail("nncf does not compress gemma4's GroupedMatMul experts: export --weights int8 instead")
     graphs = ("fork", "vision")
     out.mkdir(parents=True, exist_ok=True)
     for f in src.iterdir():
@@ -1294,7 +1308,7 @@ class Qwen35:
         return np.array(rope_positions(ids, grids, image_token_id, vp["merge_size"]), np.int64)
 
     @staticmethod
-    def check_compiled(ops, meta: dict) -> None:
+    def check_compiled(ops, meta: dict, precision: str) -> None:
         want = sum(1 for p in meta["past"] if p["name"].endswith(".recurrent"))
         fused = sum(1 for op in ops if op.get_rt_info()["layerType"].astype(str) == "GatedDeltaNet")
         if fused != want:
@@ -1318,7 +1332,7 @@ def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, r
     ov.save_model(convert_tokenizer(tok, with_detokenizer=False), out / "openvino_tokenizer.xml")
     del tok
 
-    if weights == "bf16":
+    if weights == "bf16" and family is Qwen35:
         model = family.load_model(src)
         for case in cases:
             case["rows"] = family.reference(model, case, vp)
@@ -1328,8 +1342,9 @@ def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, r
     else:
         family.layered_reference(src, cases, vp)
         log_peak("reference")
-        family.export_int8(src, out, slot_ids, vp, remove_weights)
-        tolerance = INT8_TOLERANCE
+        stored = family.export_int8 if weights == "int8" else family.export_bf16
+        stored(src, out, slot_ids, vp, remove_weights)
+        tolerance = INT8_TOLERANCE if weights == "int8" else REAL_TOLERANCE
     gc.collect()
     log_peak("export")
     if remove_weights:
@@ -1510,7 +1525,7 @@ def main() -> None:
     ex.add_argument("--out", type=Path, required=True)
     ex.add_argument("--reference", type=Path, help="also write the self-check's torch reference here, for compress")
     ex.add_argument("--weights", choices=("bf16", "int8"), default="bf16",
-                    help="int8 quantizes the checkpoint as it loads, never holding the bf16 model")
+                    help="int8 quantizes the checkpoint as it loads; int8, and bf16 of gemma4, never hold the whole model")
     ex.add_argument("--remove-weights", action="store_true",
                     help="delete the checkpoint's safetensors once the IR is written, before the self-check")
     ex.add_argument("--no-check", action="store_true",

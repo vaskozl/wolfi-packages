@@ -35,7 +35,7 @@ stages: [generate, build]
       # groundhog's fork.bin pieces each need their own origin to land in separate
       # layers under ghcr.io's 10 GB layer limit.
       BUILD_FLAGS=
-      if [ "$PKG" = baselabs-groundhog-1-int8.yaml ]; then
+      if [ "$PKG" = baselabs-groundhog-1-bf16.yaml ]; then
         BUILD_FLAGS=--strip-origin-name
       fi
       export BUILD_FLAGS
