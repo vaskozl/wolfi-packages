@@ -26,6 +26,8 @@ stages: [generate, build]
   before_script:
     - |
       set -eu
+      # /apks is read as a local repo rather than via https://apks.sko.ai so the
+      # apk cache only holds wolfi packages, not copies of /apks itself.
       # Caches (/apks/{melange,apks}-cache) are content-addressed and safe to
       # share between main and MR jobs. Only OUT_DIR — where signed apks land
       # and become servable — must stay MR-private.
@@ -54,7 +56,7 @@ stages: [generate, build]
         export OUT_DIR=$CI_PROJECT_DIR/packages
         # MR builds use a per-job throwaway key, so dependent jobs cannot
         # verify signatures on locally-built packages from prior jobs.
-        export MELANGE_FLAGS="$MELANGE_FLAGS --ignore-signatures"
+        export MELANGE_FLAGS="$MELANGE_FLAGS --ignore-signatures --repository-append=$OUT_DIR"
       fi
       mkdir -p "$OUT_DIR" "$CACHE_DIR" "$APK_CACHE_DIR"
       cat >> common.env <<EOF
@@ -67,8 +69,8 @@ stages: [generate, build]
       --workspace-dir=$CI_PROJECT_DIR
       --arch=$ARCH
       --runner=bubblewrap
-      --repository-append=https://apks.sko.ai,https://packages.wolfi.dev/os
-      --keyring-append=melange.rsa.pub,https://apks.sko.ai/melange.rsa.pub,https://packages.wolfi.dev/os/wolfi-signing.rsa.pub
+      --repository-append=/apks,https://packages.wolfi.dev/os
+      --keyring-append=melange.rsa.pub,https://packages.wolfi.dev/os/wolfi-signing.rsa.pub
       --pipeline-dirs=./pipelines
       --env-file=common.env
   # Retry only infrastructure failures: a script failure is deterministic
@@ -102,13 +104,11 @@ stages: [generate, build]
       --out-dir="$OUT_DIR"
       --cache-dir="$CACHE_DIR"
       --apk-cache-dir="$APK_CACHE_DIR"
-      --repository-append="$OUT_DIR"
       --signing-key=melange.rsa
     - >-
       melange test "$PKG" $MELANGE_FLAGS
       --source-dir="${PKG%.yaml}"
       --apk-cache-dir="$APK_CACHE_DIR"
-      --repository-append="$OUT_DIR"
       --test-package-append=busybox
       --ignore-signatures
 
