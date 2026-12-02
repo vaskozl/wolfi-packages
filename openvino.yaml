@@ -9,7 +9,7 @@
 # oneTBB comes from Wolfi's libtbb (so:libtbb.so.12), not the bundled copy.
 package:
   name: openvino
-  version: "2026.4.1"
+  version: "2026.5.0"
   epoch: 0
   description: OpenVINO inference runtime (C/C++ API, CPU plugin, IR frontend)
   copyright:
@@ -52,7 +52,7 @@ pipeline:
   - uses: fetch
     with:
       uri: https://storage.openvinotoolkit.org/repositories/openvino_tokenizers/packages/${{package.version}}.0/openvino_tokenizers_ubuntu24_${{package.version}}.0_x86_64.tar.gz
-      expected-sha256: 2c70de432b034590f92529f316d98b226375242e32013047c2ba35b0a8eaff1c
+      expected-sha256: 201cf815978fc2558253c3c3af6d4b6f2abf0f0163ef43228c1b452a638d6675
       strip-components: 0
       directory: tokenizers
       delete: true

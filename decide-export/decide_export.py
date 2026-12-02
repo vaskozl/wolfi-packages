@@ -106,7 +106,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "2.5.0"
+__version__ = "2.5.1"
 FORMAT = 2
 
 LINEAR, FULL = "linear_attention", "full_attention"

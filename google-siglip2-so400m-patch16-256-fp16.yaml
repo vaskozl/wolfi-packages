@@ -14,7 +14,7 @@
 package:
   name: google-siglip2-so400m-patch16-256-fp16
   version: "20250221"
-  epoch: 4 # rebuild for decide-export 2.5.0
+  epoch: 5 # re-export on openvino 2026.5
   description: SigLIP 2 So400m/16 256px image and text encoders as OpenVINO IR, fp16 weights
   copyright:
     - license: Apache-2.0
@@ -31,7 +31,7 @@ package:
       - siglip-model-format-1
     runtime:
       - openvino-tokenizers
-      - openvino~2026.4
+      - openvino~2026.5
 vars:
   source: google/siglip2-so400m-patch16-256
   revision: e8708ab72d125807e45b36fb7d4e0aacbb59f379
@@ -44,7 +44,7 @@ environment:
   contents:
     packages:
       - busybox
-      - decide-export
+      - decide-export>=2.5.1
   environment:
     # wget's default dot progress for multi-GB weights overflows the 4 MiB CI job log.
     WGETRC: /home/build/.wgetrc
