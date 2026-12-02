@@ -81,6 +81,13 @@ checkpoint loads (decide-export export --weights int8); activations keep the run
 inference precision. A quantized-on-load fork.xml sets rt_info
 runtime_options.DYNAMIC_QUANTIZATION_GROUP_SIZE; the CPU plugin applies dynamic quantization
 only to f32 activations, so on AMX it needs INFERENCE_PRECISION_HINT f32.
+
+fork_bin, when decide.json has it, lists the pieces fork.bin was cut into (decide-export
+split), in order, every piece but the last a whole number of SPLIT_ALIGN bytes: a loader
+maps them back to back as fork.bin's bytes and reads fork.xml with that range as its
+weights. Each piece can ship in a package of its own, so a large model stays within apko's
+16 GiB package and ghcr.io's 10 GB layer limits. split is a model directory's last step:
+check, compress and compare read fork.bin.
 """
 from __future__ import annotations
 
@@ -99,7 +106,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 FORMAT = 2
 
 LINEAR, FULL = "linear_attention", "full_attention"
@@ -1458,6 +1465,38 @@ def cmd_compare(a: Path, b: Path) -> None:
         fail(f"{a} and {b} hold different int8 weights")
 
 
+# A whole number of 2 MiB is a whole number of pages for any page size a loader maps at.
+SPLIT_ALIGN = 2 << 20
+
+
+def cmd_split(model: Path, parts: int) -> None:
+    src = model / "fork.bin"
+    size = src.stat().st_size
+    piece = -(-size // parts)
+    piece = -(-piece // SPLIT_ALIGN) * SPLIT_ALIGN
+    bounds = [min(i * piece, size) for i in range(parts + 1)]
+    if parts < 2 or bounds[parts - 1] >= size:
+        fail(f"fork.bin is {size} bytes: too small for {parts} pieces of whole {SPLIT_ALIGN} byte blocks")
+    names = [f"fork.bin.{i}" for i in range(parts)]
+    # Cut from the end, truncating as it goes, so the disk never holds more than one piece twice.
+    with open(src, "r+b") as f:
+        for i in reversed(range(1, parts)):
+            with open(model / names[i], "wb") as out:
+                off, end = bounds[i], bounds[i + 1]
+                while off < end:
+                    n = os.copy_file_range(f.fileno(), out.fileno(), end - off, off)
+                    if n == 0:
+                        fail(f"fork.bin ended at {off} bytes, want {size}")
+                    off += n
+            f.truncate(bounds[i])
+    src.rename(model / names[0])
+    meta = json.loads((model / "decide.json").read_text())
+    meta["fork_bin"] = names
+    (model / "decide.json").write_text(json.dumps(meta) + "\n")
+    for i, name in enumerate(names):
+        log(f"{name}: {(bounds[i + 1] - bounds[i]) / 2**30:.2f} GiB")
+
+
 def main() -> None:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     # gemma4 imports this module by name: run as a script, it must get this instance.
@@ -1486,6 +1525,9 @@ def main() -> None:
     cm = sub.add_parser("compare", help="compare the compressed weights of two int8 model directories, failing if they differ")
     cm.add_argument("a", type=Path)
     cm.add_argument("b", type=Path)
+    sp = sub.add_parser("split", help="cut a model directory's fork.bin into pieces of whole 2 MiB blocks, named in decide.json")
+    sp.add_argument("--model", type=Path, required=True)
+    sp.add_argument("--parts", type=int, required=True)
     ck = sub.add_parser("check")
     ck.add_argument("--model", type=Path, required=True)
     ck.add_argument("--reference", type=Path, required=True)
@@ -1500,6 +1542,8 @@ def main() -> None:
         cmd_selftest(args.family or [Qwen35.FAMILY, "gemma4"])
     elif args.cmd == "compare":
         cmd_compare(args.a, args.b)
+    elif args.cmd == "split":
+        cmd_split(args.model, args.parts)
     else:
         run_check(args.model, args.reference, args.tolerance, not args.no_tokenizer)
 
