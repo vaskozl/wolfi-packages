@@ -7,10 +7,12 @@
 # description, vars.revision and the fetch list.
 # The int8 subpackage is CI's copy: int8 weight-only compression of the bf16 export
 # keeps the compiled weights 8-bit on CPUs without bf16, where bf16 ones expand to f32.
+# Its fork.bin ships cut into pieces, a package each (data int8-fork-pieces), the layout a
+# model past apko's 16 GiB package or ghcr.io's 10 GB layer limit needs; joey proves it.
 package:
   name: baselabs-joey-1-bf16
   version: "20261029"
-  epoch: 5 # rebuild for decide-export 2.3.0
+  epoch: 6 # cut the int8 fork.bin into pieces
   description: joey-1 decide model (2B) as an OpenVINO fork graph and vision encoder, bf16 weights
   copyright:
     - license: MIT
@@ -48,7 +50,7 @@ environment:
   contents:
     packages:
       - busybox
-      - decide-export
+      - decide-export>=2.4.0
   environment:
     # wget's default dot progress for multi-GB weights overflows the 4 MiB CI job log.
     WGETRC: /home/build/.wgetrc
@@ -122,6 +124,12 @@ pipeline:
       # The model card is baselabs' only licence grant (MIT in its metadata).
       install -Dm644 README.md "$lic/MODEL_CARD.md"
       install -Dm644 LICENSE "$lic/LICENSE.Qwen3.5"
+data:
+  # The int8 fork.bin's pieces (decide-export split --parts), one package each.
+  - name: int8-fork-pieces
+    items:
+      "0": ""
+      "1": ""
 subpackages:
   - name: ${{vars.int8-package}}
     description: The decide model with int8 weight-only compressed weights, for CI
@@ -131,6 +139,8 @@ subpackages:
       runtime:
         - openvino-tokenizers
         - openvino~2026.4
+        - ${{vars.int8-package}}-fork-0=${{package.full-version}}
+        - ${{vars.int8-package}}-fork-1=${{package.full-version}}
     pipeline:
       - runs: |
           set -eu
@@ -152,6 +162,7 @@ subpackages:
           decide-export export --weights int8 --src "$src" --out "$tmp/int8"
           decide-export compare "${{targets.contextdir}}/usr/share/decide/models/${{vars.int8-model-dir}}" "$tmp/int8"
           rm -rf "$src" "$tmp"
+      - runs: decide-export split --model "${{targets.contextdir}}/usr/share/decide/models/${{vars.int8-model-dir}}" --parts 2
     test:
       environment:
         contents:
@@ -165,17 +176,28 @@ subpackages:
           runs: |
             set -eu
             cd "/usr/share/decide/models/${{vars.int8-model-dir}}"
-            for f in fork.xml fork.bin vision.xml vision.bin openvino_tokenizer.xml openvino_tokenizer.bin decide.json \
+            for f in fork.xml fork.bin.0 fork.bin.1 vision.xml vision.bin openvino_tokenizer.xml openvino_tokenizer.bin decide.json \
               config.json tokenizer.json tokenizer_config.json chat_template.jinja readout.json generation_config.json \
               processor_config.json; do
               test -s "$f"
             done
             grep -qF '"weights": "int8"' decide.json
+            grep -qF '"fork_bin": ["fork.bin.0", "fork.bin.1"]' decide.json
+            test ! -e fork.bin
             test -s "/usr/share/licenses/${{vars.int8-package}}/MODEL_CARD.md"
             test -s "/usr/share/licenses/${{vars.int8-package}}/LICENSE.Qwen3.5"
         - uses: test/decide-model
           with:
             model-dir: /usr/share/decide/models/${{vars.int8-model-dir}}
+  - range: int8-fork-pieces
+    name: ${{vars.int8-package}}-fork-${{range.key}}
+    description: Piece ${{range.key}} of the int8 decide model's fork.bin
+    pipeline:
+      - runs: |
+          set -eu
+          d=usr/share/decide/models/${{vars.int8-model-dir}}
+          mkdir -p "${{targets.contextdir}}/$d"
+          mv "${{targets.outdir}}/${{vars.int8-package}}/$d/fork.bin.${{range.key}}" "${{targets.contextdir}}/$d/"
 test:
   environment:
     contents:

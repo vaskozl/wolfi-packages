@@ -9,7 +9,8 @@ needs:
 
 inputs:
   model-dir:
-    description: Installed decide model directory (format 2 or 3) to load.
+    description: Installed decide model directory (format 2 or 3) to load. A fork.bin cut into
+      pieces (decide.json fork_bin) loads as the runtime loads it, the pieces mapped back to back.
     required: true
 
 pipeline:
@@ -51,6 +52,7 @@ pipeline:
       	"slices"
       	"strings"
       	"sync/atomic"
+      	"syscall"
       	"time"
       	"unsafe"
       )
@@ -84,6 +86,7 @@ pipeline:
       		Shape  []int64 `json:"shape"`
       		Window int64   `json:"window"`
       	} `json:"past"`
+      	ForkBin []string `json:"fork_bin"`
       }
 
       // blockSide is the patch grid side of an image of 2x2 image tokens.
@@ -140,6 +143,71 @@ pipeline:
       	var p unsafe.Pointer
       	check("ov_tensor_data", C.ov_tensor_data(t, &p))
       	return slices.Clone(unsafe.Slice((*T)(p), int(n)))
+      }
+
+      // compileFork compiles fork.xml. A fork.bin cut into pieces (decide.json fork_bin) is read as
+      // the runtime reads it: the pieces mapped back to back, passed as the weights tensor, which
+      // the model shares rather than copies.
+      func compileFork(core *C.ov_core_t, dir string, m meta) *C.ov_compiled_model_t {
+      	if len(m.ForkBin) == 0 {
+      		return compile(core, filepath.Join(dir, "fork.xml"))
+      	}
+      	weights := mapPieces(dir, m.ForkBin)
+      	xml, err := os.ReadFile(filepath.Join(dir, "fork.xml"))
+      	if err != nil {
+      		fail("%v", err)
+      	}
+      	cxml := C.CBytes(xml)
+      	defer C.free(cxml)
+      	s := shapeOf([]int64{int64(len(weights))})
+      	defer C.ov_shape_free(&s)
+      	var t *C.ov_tensor_t
+      	check("weights tensor", C.ov_tensor_create_from_host_ptr(C.U8, s, unsafe.Pointer(&weights[0]), &t))
+      	defer C.ov_tensor_free(t)
+      	var model *C.ov_model_t
+      	check("read fork.xml", C.ov_core_read_model_from_memory_buffer(core, (*C.char)(cxml), C.size_t(len(xml)), t, &model))
+      	defer C.ov_model_free(model)
+      	var cm *C.ov_compiled_model_t
+      	check("compile fork.xml", C.compile_cpu(core, model, &cm))
+      	fmt.Printf("fork.bin: %d pieces mapped back to back, %d bytes\n", len(m.ForkBin), len(weights))
+      	return cm
+      }
+
+      // mapPieces reserves one range and maps each piece into it at its offset. Every piece but
+      // the last must be whole pages, which a mapping at a fixed address needs.
+      func mapPieces(dir string, names []string) []byte {
+      	sizes := make([]int, len(names))
+      	total := 0
+      	for i, n := range names {
+      		st, err := os.Stat(filepath.Join(dir, n))
+      		if err != nil {
+      			fail("%v", err)
+      		}
+      		sizes[i] = int(st.Size())
+      		if i < len(names)-1 && sizes[i]%os.Getpagesize() != 0 {
+      			fail("%s: %d bytes, not whole pages", n, sizes[i])
+      		}
+      		total += sizes[i]
+      	}
+      	b, err := syscall.Mmap(-1, 0, total, syscall.PROT_NONE, syscall.MAP_PRIVATE|syscall.MAP_ANON|syscall.MAP_NORESERVE)
+      	if err != nil {
+      		fail("reserve %d bytes: %v", total, err)
+      	}
+      	off := 0
+      	for i, n := range names {
+      		f, err := os.Open(filepath.Join(dir, n))
+      		if err != nil {
+      			fail("%v", err)
+      		}
+      		_, _, errno := syscall.Syscall6(syscall.SYS_MMAP, uintptr(unsafe.Pointer(&b[off])), uintptr(sizes[i]),
+      			syscall.PROT_READ, syscall.MAP_SHARED|syscall.MAP_FIXED, f.Fd(), 0)
+      		f.Close()
+      		if errno != 0 {
+      			fail("map %s: %v", n, errno)
+      		}
+      		off += sizes[i]
+      	}
+      	return b
       }
 
       func compile(core *C.ov_core_t, path string) *C.ov_compiled_model_t {
@@ -361,7 +429,7 @@ pipeline:
 
       	embeds := vision(core, dir, m)
 
-      	cm := compile(core, filepath.Join(dir, "fork.xml"))
+      	cm := compileFork(core, dir, m)
       	defer C.ov_compiled_model_free(cm)
       	key := C.CString("INFERENCE_PRECISION_HINT")
       	defer C.free(unsafe.Pointer(key))
