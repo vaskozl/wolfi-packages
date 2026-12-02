@@ -144,8 +144,16 @@ generate:
         fi
       fi
     - .gitlab/gen-dag.sh > generated-pipeline.yml
+    # The home-infra apks-prune cron withdraws every apk whose origin is
+    # missing from /apks/origins.txt, so only main publishes it, atomically.
+    - .gitlab/origins.sh > origins.txt
+    - |
+      if [ "$CI_COMMIT_BRANCH" = main ]; then
+        cp origins.txt /apks/origins.txt.new
+        mv /apks/origins.txt.new /apks/origins.txt
+      fi
   artifacts:
-    paths: [generated-pipeline.yml]
+    paths: [generated-pipeline.yml, origins.txt]
   rules:
     # Skip when this file is re-evaluated inside the child pipeline.
     - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
