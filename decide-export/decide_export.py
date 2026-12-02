@@ -106,7 +106,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"
 FORMAT = 2
 
 LINEAR, FULL = "linear_attention", "full_attention"
@@ -1081,7 +1081,7 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
                     "slot_ids": slot_ids,
                     **image_feed(suffixes, [s for specs in images for s in specs[n_prefix:]], t)}
             for name, cache in prefix_cache.items():
-                feed[name] = np.repeat(cache, b, axis=0)
+                feed[name] = cache if meta.get("untiled_past") else np.repeat(cache, b, axis=0)
             res = req.infer(feed)
             got_slots = res["slot_logits"]
             got_lse = res["lse"] if "lse" in {o.get_any_name() for o in req.model_outputs} else None
@@ -1318,7 +1318,7 @@ def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, r
     ov.save_model(convert_tokenizer(tok, with_detokenizer=False), out / "openvino_tokenizer.xml")
     del tok
 
-    if weights == "bf16":
+    if weights == "bf16" and family is Qwen35:
         model = family.load_model(src)
         for case in cases:
             case["rows"] = family.reference(model, case, vp)
@@ -1328,8 +1328,9 @@ def cmd_export(src: Path, out: Path, reference_out: Path | None, weights: str, r
     else:
         family.layered_reference(src, cases, vp)
         log_peak("reference")
-        family.export_int8(src, out, slot_ids, vp, remove_weights)
-        tolerance = INT8_TOLERANCE
+        stored = family.export_int8 if weights == "int8" else family.export_bf16
+        stored(src, out, slot_ids, vp, remove_weights)
+        tolerance = INT8_TOLERANCE if weights == "int8" else REAL_TOLERANCE
     gc.collect()
     log_peak("export")
     if remove_weights:
@@ -1510,7 +1511,7 @@ def main() -> None:
     ex.add_argument("--out", type=Path, required=True)
     ex.add_argument("--reference", type=Path, help="also write the self-check's torch reference here, for compress")
     ex.add_argument("--weights", choices=("bf16", "int8"), default="bf16",
-                    help="int8 quantizes the checkpoint as it loads, never holding the bf16 model")
+                    help="int8 quantizes the checkpoint as it loads; int8, and bf16 of gemma4, never hold the whole model")
     ex.add_argument("--remove-weights", action="store_true",
                     help="delete the checkpoint's safetensors once the IR is written, before the self-check")
     ex.add_argument("--no-check", action="store_true",

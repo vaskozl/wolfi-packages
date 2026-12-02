@@ -8,7 +8,7 @@
 package:
   name: baselabs-elephant-1-int8
   version: "20261120"
-  epoch: 1 # rebuild for decide-export 2.3.0
+  epoch: 2 # rebuild for decide-export 2.5.0
   description: elephant-1 decide model (9B) as an OpenVINO fork graph and vision encoder, int8 weights
   copyright:
     - license: MIT
