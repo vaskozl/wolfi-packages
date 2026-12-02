@@ -826,12 +826,17 @@ def positions(ids: list[int], specs: list[dict], vp: dict, image_token_id: int):
     return np.arange(len(ids), dtype=np.int64)
 
 
-def check_compiled(ops, meta: dict) -> None:
+def check_compiled(ops, meta: dict, precision: str) -> None:
     want = len(meta["past"])
-    grouped = sum(1 for op in ops if op.get_rt_info()["layerType"].astype(str) == "GatherMatmul")
-    if grouped != want:
-        fail(f"{grouped} GatherMatmul nodes in the compiled model, want {want} (gate_up and down per layer)")
-    log(f"grouped experts: {grouped}/{want} GatherMatmul")
+    grouped = [op for op in ops if op.get_rt_info()["layerType"].astype(str) == "GatherMatmul"]
+    if len(grouped) != want:
+        fail(f"{len(grouped)} GatherMatmul nodes in the compiled model, want {want} (gate_up and down per layer)")
+    # A bf16 runtime that folded the weights' decompression would hold the experts in f32 instead.
+    weights = [op.input_value(1).get_node().get_rt_info() for op in grouped]
+    kinds = sorted({f"{w['layerType'].astype(str)} {w['outputPrecisions'].astype(str)}" for w in weights})
+    log(f"grouped experts: {len(grouped)}/{want} GatherMatmul at {precision}, weights from {', '.join(kinds)}")
+    if precision == "bf16" and meta["weights"] == "bf16" and any(not k.endswith(" bf16") for k in kinds):
+        fail(f"GatherMatmul weights are {', '.join(kinds)} at bf16 inference precision, want bf16")
 
 
 # --- reference ---------------------------------------------------------------------------

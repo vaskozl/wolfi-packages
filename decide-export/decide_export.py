@@ -1017,10 +1017,11 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
     f32 = {"INFERENCE_PRECISION_HINT": "f32"}
     vision = core.compile_model(core.read_model(model_dir / "vision.xml"), "CPU", f32).create_infer_request()
 
-    def fork_request(config: dict):
+    def fork_request(config: dict, label: str = ""):
         compiled = core.compile_model(core.read_model(model_dir / "fork.xml"), "CPU", config)
+        log_peak(f"compile{label}")
         ops = compiled.get_runtime_model().get_ordered_ops()
-        family.check_compiled(ops, meta)
+        family.check_compiled(ops, meta, compiled.get_property("INFERENCE_PRECISION_HINT").to_string())
         if meta["weights"] == "int8":
             counts = {}
             for op in ops:
@@ -1050,8 +1051,8 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
         e = np.exp(x - x.max())
         return e / e.sum()
 
-    def run_cases(req, label: str) -> None:
-        for case in cases:
+    def run_cases(req, label: str, tolerance: float = tolerance) -> None:
+        for n_case, case in enumerate(cases):
             case_name = case["name"] + label
             slot_ids = np.array(case["slot_ids"], dtype=np.int64)
             p, prompts, images = case["prefix_len"], case["prompts"], case["images"]
@@ -1067,6 +1068,8 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
             for spec in meta["past"]:
                 feed[spec["name"]] = np.zeros([0 if d == -1 else d for d in spec["shape"]], dtype=np.float32)
             res = req.infer(feed)
+            if n_case == 0:
+                log_peak(f"first call{label}")
             prefix_cache = {spec["name"]: res["present" + spec["name"][len("past"):]].copy() for spec in meta["past"]}
 
             suffixes = [ids[p:] for ids in prompts]
@@ -1107,6 +1110,15 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
                 fail(f"{case_name}: max |dp| {worst_dp:.3e} exceeds {tolerance:.0e}")
 
     if meta["weights"] != "int8":
+        # The bf16 runtime first, as served on bf16 CPUs: it shows whether the 16-bit weights
+        # stay 16-bit. Its activations round to bf16, so it must only agree on the top slot.
+        if "BF16" in core.get_property("CPU", "OPTIMIZATION_CAPABILITIES"):
+            req = fork_request({"INFERENCE_PRECISION_HINT": "bf16"}, " (bf16)")
+            run_cases(req, " (bf16)", float("inf"))
+            del req
+            gc.collect()
+        else:
+            log("CPU has no bf16: the bf16 runtime pass is skipped")
         run_cases(fork_request(f32), "")
     else:
         # Dynamic quantization needs VNNI; without it the forced run measures the plain int8 path.
@@ -1114,7 +1126,7 @@ def run_check(model_dir: Path, ref_path: Path, tolerance: float, tokenizer: bool
                           if line.startswith("flags")), []))
         log(f"CPU VNNI: avx_vnni {'avx_vnni' in flags}, avx512_vnni {'avx512_vnni' in flags}")
         for label, dq in (("", 0), (f" (dynamic quantization {DQ_GROUP_SIZE})", DQ_GROUP_SIZE)):
-            req = fork_request({**f32, "DYNAMIC_QUANTIZATION_GROUP_SIZE": dq})
+            req = fork_request({**f32, "DYNAMIC_QUANTIZATION_GROUP_SIZE": dq}, label)
             run_cases(req, label)
             del req
             gc.collect()
@@ -1296,7 +1308,7 @@ class Qwen35:
         return np.array(rope_positions(ids, grids, image_token_id, vp["merge_size"]), np.int64)
 
     @staticmethod
-    def check_compiled(ops, meta: dict) -> None:
+    def check_compiled(ops, meta: dict, precision: str) -> None:
         want = sum(1 for p in meta["past"] if p["name"].endswith(".recurrent"))
         fused = sum(1 for op in ops if op.get_rt_info()["layerType"].astype(str) == "GatedDeltaNet")
         if fused != want:

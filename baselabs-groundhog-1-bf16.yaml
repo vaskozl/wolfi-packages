@@ -37,6 +37,10 @@ package:
       - ${{package.name}}-fork-3=${{package.full-version}}
       - ${{package.name}}-fork-4=${{package.full-version}}
       - ${{package.name}}-fork-5=${{package.full-version}}
+      - ${{package.name}}-fork-6=${{package.full-version}}
+      - ${{package.name}}-fork-7=${{package.full-version}}
+      - ${{package.name}}-fork-8=${{package.full-version}}
+      - ${{package.name}}-fork-9=${{package.full-version}}
 vars:
   revision: f4e4a46e0f7f14499dc1e5b080e3b50f2333ded8
 var-transforms:
@@ -146,7 +150,7 @@ pipeline:
       out="${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}"
       decide-export export --weights bf16 --remove-weights --no-check --src . --out "$out" \
         --reference "$out/check-reference.json"
-      decide-export split --model "$out" --parts 6
+      decide-export split --model "$out" --parts 10
       lic="${{targets.destdir}}/usr/share/licenses/${{package.name}}"
       install -Dm644 LICENSE "$lic/LICENSE"
       install -Dm644 NOTICE "$lic/NOTICE"
@@ -157,14 +161,17 @@ pipeline:
     runs: |
       set -eu
       cd "${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}"
-      for f in fork.xml fork.bin.0 fork.bin.1 fork.bin.2 fork.bin.3 fork.bin.4 fork.bin.5 vision.xml vision.bin openvino_tokenizer.xml openvino_tokenizer.bin decide.json \
+      for i in 0 1 2 3 4 5 6 7 8 9; do
+        test -s "fork.bin.$i"
+      done
+      for f in fork.xml vision.xml vision.bin openvino_tokenizer.xml openvino_tokenizer.bin decide.json \
         config.json tokenizer.json tokenizer_config.json chat_template.jinja readout.json generation_config.json \
         processor_config.json gemma_image.json check-reference.json; do
         test -s "$f"
       done
       grep -qF '"weights": "bf16"' decide.json
       grep -qF '"untiled_past": true' decide.json
-      grep -qF '"fork_bin": ["fork.bin.0", "fork.bin.1", "fork.bin.2", "fork.bin.3", "fork.bin.4", "fork.bin.5"]' decide.json
+      grep -qF '"fork_bin": ["fork.bin.0", "fork.bin.1", "fork.bin.2", "fork.bin.3", "fork.bin.4", "fork.bin.5", "fork.bin.6", "fork.bin.7", "fork.bin.8", "fork.bin.9"]' decide.json
       test ! -e fork.bin
       for f in LICENSE NOTICE MODEL_CARD.md; do
         test -s "${{targets.destdir}}/usr/share/licenses/${{package.name}}/$f"
@@ -179,6 +186,10 @@ data:
       "3": ""
       "4": ""
       "5": ""
+      "6": ""
+      "7": ""
+      "8": ""
+      "9": ""
 subpackages:
   - range: fork-pieces
     name: ${{package.name}}-fork-${{range.key}}
