@@ -1187,6 +1187,8 @@ def compress(src: Path, out: Path) -> None:
     meta = json.loads((src / "decide.json").read_text())
     if meta.get("weights") != "bf16":
         fail(f"{src} has {meta.get('weights')!r} weights, not bf16")
+    if meta.get("family") == "gemma4":
+        fail("nncf does not compress gemma4's GroupedMatMul experts: export --weights int8 instead")
     graphs = ("fork", "vision")
     out.mkdir(parents=True, exist_ok=True)
     for f in src.iterdir():
