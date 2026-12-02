@@ -6,10 +6,12 @@
 # are pinned by HF commit (vars.revision), so there is no renovate tracking and no bump bot;
 # that is also why the fetch URIs interpolate ${{vars.revision}}. Re-exporting the same
 # weights bumps epoch.
+# fork.bin ships cut into pieces, a package each (data fork-pieces): whole, it is past
+# apko's 16 GiB file and ghcr.io's 10 GB layer limits.
 package:
   name: baselabs-groundhog-1-int8
   version: "20261129"
-  epoch: 0
+  epoch: 1 # cut fork.bin into pieces
   description: groundhog-1 decide model (26B-A4B MoE) as an OpenVINO fork graph and vision encoder, int8 weights
   copyright:
     - license: MIT
@@ -30,6 +32,9 @@ package:
     runtime:
       - openvino-tokenizers
       - openvino~2026.4
+      - ${{package.name}}-fork-0=${{package.full-version}}
+      - ${{package.name}}-fork-1=${{package.full-version}}
+      - ${{package.name}}-fork-2=${{package.full-version}}
 vars:
   revision: f4e4a46e0f7f14499dc1e5b080e3b50f2333ded8
 var-transforms:
@@ -41,7 +46,7 @@ environment:
   contents:
     packages:
       - busybox
-      - decide-export
+      - decide-export>=2.4.0
   environment:
     # wget's default dot progress for multi-GB weights overflows the 4 MiB CI job log.
     WGETRC: /home/build/.wgetrc
@@ -139,22 +144,42 @@ pipeline:
       out="${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}"
       decide-export export --weights int8 --remove-weights --no-check --src . --out "$out" \
         --reference "$out/check-reference.json"
+      decide-export split --model "$out" --parts 3
       lic="${{targets.destdir}}/usr/share/licenses/${{package.name}}"
       install -Dm644 LICENSE "$lic/LICENSE"
       install -Dm644 NOTICE "$lic/NOTICE"
       install -Dm644 README.md "$lic/MODEL_CARD.md"
-  # No test: section: melange test installs the apk through apko, whose apk library refuses
-  # files over 16 GiB (fork.bin is ~24 GiB), so the package is checked here instead.
+  # No test: section: the smoke test needs more memory than the build node has, so the
+  # package is checked here instead.
   - name: model directory holds the int8 IR, the tokenizer IR and the HF metadata
     runs: |
       set -eu
       cd "${{targets.destdir}}/usr/share/decide/models/${{vars.model-dir}}"
-      for f in fork.xml fork.bin vision.xml vision.bin openvino_tokenizer.xml openvino_tokenizer.bin decide.json \
+      for f in fork.xml fork.bin.0 fork.bin.1 fork.bin.2 vision.xml vision.bin openvino_tokenizer.xml openvino_tokenizer.bin decide.json \
         config.json tokenizer.json tokenizer_config.json chat_template.jinja readout.json generation_config.json \
         processor_config.json gemma_image.json check-reference.json; do
         test -s "$f"
       done
       grep -qF '"weights": "int8"' decide.json
+      grep -qF '"fork_bin": ["fork.bin.0", "fork.bin.1", "fork.bin.2"]' decide.json
+      test ! -e fork.bin
       for f in LICENSE NOTICE MODEL_CARD.md; do
         test -s "${{targets.destdir}}/usr/share/licenses/${{package.name}}/$f"
       done
+data:
+  # fork.bin's pieces (decide-export split --parts), one package each.
+  - name: fork-pieces
+    items:
+      "0": ""
+      "1": ""
+      "2": ""
+subpackages:
+  - range: fork-pieces
+    name: ${{package.name}}-fork-${{range.key}}
+    description: Piece ${{range.key}} of the groundhog-1 int8 decide model's fork.bin
+    pipeline:
+      - runs: |
+          set -eu
+          d=usr/share/decide/models/${{vars.model-dir}}
+          mkdir -p "${{targets.contextdir}}/$d"
+          mv "${{targets.destdir}}/$d/fork.bin.${{range.key}}" "${{targets.contextdir}}/$d/"
