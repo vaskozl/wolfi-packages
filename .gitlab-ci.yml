@@ -199,7 +199,7 @@ renovate-config:
   stage: generate
   interruptible: true
   image:
-    name: ghcr.io/vaskozl/renovate:45.4.0@sha256:cfd1b089d45f673db189f1ccd22d8e73627085300137e6fe69adc43fa54cde3e
+    name: ghcr.io/vaskozl/renovate:45.4.0@sha256:044a257bc782bfc694b2029e874fe934f1efd50f08f83cf326445cd93e66a8eb
     entrypoint: [""]
   script:
     - renovate-config-validator --strict --no-global renovate.json5
