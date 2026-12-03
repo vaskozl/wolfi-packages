@@ -12,7 +12,7 @@
 package:
   name: baselabs-joey-1-bf16
   version: "20261029"
-  epoch: 7 # rebuild for decide-export 2.5.0
+  epoch: 8 # re-export on openvino 2026.5
   description: joey-1 decide model (2B) as an OpenVINO fork graph and vision encoder, bf16 weights
   copyright:
     - license: MIT
@@ -30,7 +30,7 @@ package:
       - decide-model-format-2
     runtime:
       - openvino-tokenizers
-      - openvino~2026.4
+      - openvino~2026.5
 vars:
   revision: 9efbe485efbed9598dfca5294cbbe8da00e21908
 var-transforms:
@@ -50,7 +50,7 @@ environment:
   contents:
     packages:
       - busybox
-      - decide-export>=2.4.0
+      - decide-export>=2.5.1
   environment:
     # wget's default dot progress for multi-GB weights overflows the 4 MiB CI job log.
     WGETRC: /home/build/.wgetrc
@@ -138,7 +138,7 @@ subpackages:
         - decide-model-format-2
       runtime:
         - openvino-tokenizers
-        - openvino~2026.4
+        - openvino~2026.5
         - ${{vars.int8-package}}-fork-0=${{package.full-version}}
         - ${{vars.int8-package}}-fork-1=${{package.full-version}}
     pipeline:

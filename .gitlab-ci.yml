@@ -57,6 +57,13 @@ stages: [generate, build]
         # MR builds use a per-job throwaway key, so dependent jobs cannot
         # verify signatures on locally-built packages from prior jobs.
         export MELANGE_FLAGS="$MELANGE_FLAGS --ignore-signatures --repository-append=$OUT_DIR"
+        # Each needed job's artifact carries its own APKINDEX, and the last
+        # one extracted overwrites the rest: re-index every downloaded apk.
+        for d in "$OUT_DIR"/*/; do
+          set -- "$d"*.apk
+          [ -e "$1" ] || continue
+          melange index --signing-key melange.rsa -o "${d}APKINDEX.tar.gz" "$@"
+        done
       fi
       mkdir -p "$OUT_DIR" "$CACHE_DIR" "$APK_CACHE_DIR"
       cat >> common.env <<EOF
