@@ -1,6 +1,6 @@
 package:
   name: chrome-devtools-mcp
-  version: "1.12.0"
+  version: "1.15.0"
   epoch: 0
   description: Chrome DevTools MCP server plus the mcp-proxy stdio/SSE bridge
   copyright:
@@ -35,7 +35,7 @@ pipeline:
       mkdir -p "${{targets.destdir}}/usr/bin"
       printf '#!/bin/sh\nexec node /usr/lib/chrome-devtools-mcp/node_modules/mcp-proxy/dist/bin/mcp-proxy.mjs "$@"\n' > "${{targets.destdir}}/usr/bin/mcp-proxy"
       chmod 755 "${{targets.destdir}}/usr/bin/mcp-proxy"
-      printf '#!/bin/sh\nexec node /usr/lib/chrome-devtools-mcp/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js "$@"\n' > "${{targets.destdir}}/usr/bin/chrome-devtools-mcp"
+      printf '#!/bin/sh\nexec node /usr/lib/chrome-devtools-mcp/node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools-mcp.js "$@"\n' > "${{targets.destdir}}/usr/bin/chrome-devtools-mcp"
       chmod 755 "${{targets.destdir}}/usr/bin/chrome-devtools-mcp"
 test:
   environment:
