@@ -1,6 +1,6 @@
 package:
   name: dracut
-  version: "112"
+  version: "113"
   epoch: 0 # tighten test pipeline
   description: Initramfs generator using udev
   copyright:
