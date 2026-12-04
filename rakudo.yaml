@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/chainguard-dev/melange/refs/heads/main/pkg/config/schema.json
 package:
   name: rakudo
-  version: "2026.09"
-  epoch: 1 # rebuild for moarvm 2026.11
+  version: "2026.11"
+  epoch: 0
   description: Rakudo is a compiler for the Raku programming language
   copyright:
     - license: Artistic-2.0
