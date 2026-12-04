@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/chainguard-dev/melange/refs/heads/main/pkg/config/schema.json
 package:
   name: rest-server
-  version: 0.14.0
+  version: "0.15.0"
   epoch: 0
   description: A high performance HTTP server that implements restic's REST backend API
   copyright:
