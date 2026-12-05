@@ -1,15 +1,15 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/chainguard-dev/melange/refs/heads/main/pkg/config/schema.json
 package:
   name: minilb
-  version: "0.2.3"
-  epoch: 0 # pin go-1.26 + go-package, trim build env
+  version: "1.0.0"
+  epoch: 0 # go.mod requires go 1.27
   description: Lightweight DNS based load balancer for Kubernetes
   copyright:
     - license: Apache-2.0
 environment:
   contents:
     packages:
-      - go-1.26
+      - go-1.27
 pipeline:
   - uses: git-checkout
     with:
@@ -17,7 +17,7 @@ pipeline:
       tag: ${{package.version}}
   - uses: go/build
     with:
-      go-package: go-1.26
+      go-package: go-1.27
       packages: cmd/main.go
       output: minilb
   - uses: strip
