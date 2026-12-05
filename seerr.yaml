@@ -1,6 +1,6 @@
 package:
   name: seerr
-  version: "3.5.1"
+  version: "3.5.2"
   description: "Open-source media request and discovery manager for Jellyfin, Plex, and Emby."
   epoch: 0 # fix aarch64 native prebuild deletion (linux-arm* wildcard was also matching linux-arm64)
   copyright:
@@ -123,7 +123,7 @@ pipeline:
       cp package.json ${{targets.contextdir}}/usr/lib/seerr/
       cp seerr-api.yml ${{targets.contextdir}}/usr/lib/seerr/
       cp package.json ${{targets.contextdir}}/usr/lib/seerr/
-      cp next.config.ts ${{targets.contextdir}}/usr/lib/seerr/
+      cp next.config.mjs ${{targets.contextdir}}/usr/lib/seerr/
 
       # Fix paths
       find "${{targets.contextdir}}/usr/lib/seerr/.next" -type f -print0 | xargs -0 sed -i "s^${{package.srcdir}}^/usr/lib/seerr^g"
