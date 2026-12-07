@@ -4,8 +4,8 @@
 # repository: https://github.com/microsoft/onnxruntime
 package:
   name: onnxruntime
-  version: "1.31.0"
-  epoch: 1 # verify release tarball sha256
+  version: "1.32.0"
+  epoch: 0 # verify release tarball sha256
   description: ONNX Runtime, a cross-platform inference engine for ONNX models (C library)
   copyright:
     - license: MIT
@@ -20,12 +20,12 @@ pipeline:
     uses: fetch
     with:
       uri: https://github.com/microsoft/onnxruntime/releases/download/v${{package.version}}/onnxruntime-linux-x64-${{package.version}}.tgz
-      expected-sha256: cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57
+      expected-sha256: bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
   - if: ${{build.arch}} == 'aarch64'
     uses: fetch
     with:
       uri: https://github.com/microsoft/onnxruntime/releases/download/v${{package.version}}/onnxruntime-linux-aarch64-${{package.version}}.tgz
-      expected-sha256: c5b8b3cca31f3d643a3b313b8f42e2d0f16a4fcefd02cda343d97bd5306afaab
+      expected-sha256: 81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
   - runs: |
       set -eu
       install -d "${{targets.destdir}}/usr/lib" "${{targets.destdir}}/usr/share/licenses/onnxruntime"
