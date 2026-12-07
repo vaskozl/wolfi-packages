@@ -2,7 +2,7 @@
 # repository: https://github.com/mojolicious/mojo
 package:
   name: perl-mojolicious
-  version: "9.54"
+  version: "9.55"
   epoch: 0
   description: Real-time web framework
   copyright:
