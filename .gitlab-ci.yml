@@ -131,6 +131,8 @@ generate:
   variables:
     GIT_DEPTH: "0"
   script:
+    # The image's uid differs from the checkout's owner.
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
     - git fetch --quiet origin "+refs/heads/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-$CI_DEFAULT_BRANCH}:refs/remotes/origin/main"
     - BASE=$(git merge-base HEAD origin/main)
     # Fail MRs that edit a yaml without bumping version/epoch, or bump a
