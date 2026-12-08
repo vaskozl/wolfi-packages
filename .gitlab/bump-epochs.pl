@@ -38,6 +38,14 @@ GetOptions(
 chdir abs_path(dirname(__FILE__) . '/..') or die "chdir: $!";
 
 $base_ref //= default_base_ref();
+{
+    open my $fh, '-|', qw(git rev-parse --verify --quiet), "$base_ref^{commit}"
+        or die "exec git: $!";
+    local $/;
+    <$fh>;
+    close $fh
+        or die "bump-epochs: cannot resolve base ref '$base_ref'\n";
+}
 
 my $ypp = YAML::PP->new;
 
