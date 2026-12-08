@@ -2,7 +2,7 @@
 package:
   name: rekon
   version: "0.0.111"
-  epoch: 0 # single root module
+  epoch: 1 # add rekon-chromefetch-hw
   description: rekon framework apps (clock, blog, pkgupdate, veroso, wiki)
   copyright:
     - license: Apache-2.0
@@ -48,6 +48,18 @@ subpackages:
           with:
             bins: |
               rekon-${{range.key}}
+  - name: rekon-chromefetch-hw
+    description: LD_PRELOAD shim that pins the CPU and memory size chromefetch reports to Chromium
+    pipeline:
+      - runs: |
+          set -eu
+          mkdir -p "${{targets.subpkgdir}}/usr/lib/rekon"
+          cc -shared -fPIC -O2 -o "${{targets.subpkgdir}}/usr/lib/rekon/chromefetch-hw.so" apps/veroso/chromefetch/hwshim/hwshim.c
+    test:
+      pipeline:
+        - runs: |
+            set -eu
+            test "$(LD_PRELOAD=/usr/lib/rekon/chromefetch-hw.so CHROMEFETCH_CPUS=37 busybox nproc)" -eq 37
 test:
   pipeline:
     - runs: |
