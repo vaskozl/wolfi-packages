@@ -2,7 +2,7 @@
 # Generated from https://raw.githubusercontent.com/alpinelinux/aports/refs/heads/master/testing/lidarr/APKBUILD
 package:
   name: lidarr
-  version: "3.2.1.5196"
+  version: "4.0.0.5292"
   epoch: 0 # disable NuGetAudit (MailKit advisory)
   description: Music download automation for usenet and torrents.
   copyright:
@@ -12,7 +12,7 @@ package:
       - aspnet-${{vars.dotnet_version}}-runtime
       - sqlite-libs
 vars:
-  dotnet_version: "8"
+  dotnet_version: "10"
   output: '_output'
 environment:
   contents:
