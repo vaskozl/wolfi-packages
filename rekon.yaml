@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/chainguard-dev/melange/refs/heads/main/pkg/config/schema.json
 package:
   name: rekon
-  version: "0.0.111"
-  epoch: 1 # add rekon-chromefetch-hw
+  version: "0.0.112"
+  epoch: 0 # add rekon-chromefetch-hw
   description: rekon framework apps (clock, blog, pkgupdate, veroso, wiki)
   copyright:
     - license: Apache-2.0
