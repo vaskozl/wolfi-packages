@@ -21,7 +21,7 @@ stages: [generate, build]
   # 30m project default and get killed mid-restore.
   timeout: 3h
   image:
-    name: ghcr.io/vaskozl/melange:0.66.2@sha256:4642eb25124a1ac35da022e40a3ab41eac2f7c5b5405e7521ac4a1f27a1f68a1
+    name: ghcr.io/vaskozl/melange:0.66.3@sha256:ec1a0c0ddd41f3c88bea124b6629975871747cf3ee7ae4aed46a22d6f028fbc6
     entrypoint: [""]
   before_script:
     - |
