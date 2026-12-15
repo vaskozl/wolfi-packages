@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://gitlab.sko.ai/doudous/rekon/-/raw/main/apps/pkgupdate/types/objects.schema.json
+# The checks rekon's pkgupdate runs against every merge request head, merged
+# into its target: the fast gates of .gitlab-ci.yml's generate and
+# renovate-config jobs, with the same commands. Package builds stay CI's: they
+# need user namespaces and, on main, the signing key.
+apiVersion: v1alpha1
+kind: checks
+spec:
+  name: epochs
+  image: ghcr.io/vaskozl/melange:0.66.2
+  script: |
+    [ -n "${REKON_BASE_REVISION:-}" ] || exit 0
+    BASE_REF=$REKON_BASE_REVISION .gitlab/bump-epochs.pl --check
+---
+apiVersion: v1alpha1
+kind: checks
+spec:
+  name: signing-key
+  image: ghcr.io/vaskozl/melange:0.66.2
+  changed: [melange.rsa.pub]
+  script: |
+    if git log "$REKON_BASE_REVISION..HEAD" --format=%B | grep -qF '[rotate-signing-key]'; then
+      echo "melange.rsa.pub change authorized via [rotate-signing-key] commit marker."
+    else
+      echo "ERROR: this MR modifies melange.rsa.pub (the repo signing pubkey)." >&2
+      echo "Add [rotate-signing-key] to the commit message that touches the key if intended." >&2
+      exit 1
+    fi
+---
+apiVersion: v1alpha1
+kind: checks
+spec:
+  name: renovate-config
+  image: ghcr.io/vaskozl/renovate:45.4.0
+  changed: [renovate.json5]
+  cmd: renovate-config-validator --strict --no-global renovate.json5
