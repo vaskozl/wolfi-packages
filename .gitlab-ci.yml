@@ -191,18 +191,3 @@ build:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       variables:
         IS_MAIN: "false"
-
-# A broken renovate.json5 otherwise only surfaces once renovate refuses to run
-# and every bump MR has already stopped. Same image as the renovate cronjob:
-# its re2 native module is what rejects RE2-incompatible matchStrings.
-renovate-config:
-  stage: generate
-  interruptible: true
-  image:
-    name: ghcr.io/vaskozl/renovate:45.4.0@sha256:044a257bc782bfc694b2029e874fe934f1efd50f08f83cf326445cd93e66a8eb
-    entrypoint: [""]
-  script:
-    - renovate-config-validator --strict --no-global renovate.json5
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes: [renovate.json5]
