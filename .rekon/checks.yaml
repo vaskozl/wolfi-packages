@@ -7,7 +7,7 @@ apiVersion: v1alpha1
 kind: checks
 spec:
   name: epochs
-  image: ghcr.io/vaskozl/melange:0.66.3
+  image: ghcr.io/vaskozl/melange:0.66.4
   script: |
     [ -n "${REKON_BASE_REVISION:-}" ] || exit 0
     BASE_REF=$REKON_BASE_REVISION .gitlab/bump-epochs.pl --check
@@ -16,7 +16,7 @@ apiVersion: v1alpha1
 kind: checks
 spec:
   name: signing-key
-  image: ghcr.io/vaskozl/melange:0.66.3
+  image: ghcr.io/vaskozl/melange:0.66.4
   changed: [melange.rsa.pub]
   script: |
     if git log "$REKON_BASE_REVISION..HEAD" --format=%B | grep -qF '[rotate-signing-key]'; then
