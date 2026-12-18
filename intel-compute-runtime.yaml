@@ -5,7 +5,7 @@
 package:
   name: intel-compute-runtime
   version: "26.44.40734.8"
-  epoch: 1 # rebuild for intel-graphics-compiler 2.44.5
+  epoch: 2 # rebuild for intel-gmmlib 22.11.0
   description: Intel Graphics Compute Runtime for OpenCL (NEO, repackaged upstream binaries)
   copyright:
     - license: MIT
