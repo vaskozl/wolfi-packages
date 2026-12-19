@@ -1,6 +1,6 @@
 package:
   name: fuzzel
-  version: "1.15.0"
+  version: "1.15.1"
   epoch: 0
   description: Wayland-native application launcher
   copyright:
