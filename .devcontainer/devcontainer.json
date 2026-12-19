@@ -1,6 +1,6 @@
 {
 	"name": "Wolfi SDK",
-	"image": "ghcr.io/vaskozl/melange:0.66.4@sha256:85ebe9b19d2d19fb5ad07caa225b7e3469d739b198f104c83d99a400e94a49f2",
+	"image": "ghcr.io/vaskozl/melange:0.66.4@sha256:7c88c4548f138520bbf36baf376b26d5e5a0f5e65bf8299454f71368a510ed3b",
 	"features": {},
 	"remoteEnv": {
 		"LOCAL_WORKSPACE_FOLDER": "${localWorkspaceFolder}"
