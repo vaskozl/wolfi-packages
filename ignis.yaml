@@ -1,6 +1,6 @@
 package:
   name: ignis
-  version: "0.9.1"
+  version: "0.9.2"
   epoch: 0
   description: Run Obsidian in a browser, served by a self-hosted Node server
   copyright:
