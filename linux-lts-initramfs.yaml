@@ -3,7 +3,7 @@ package:
   name: linux-lts-initramfs
   # datasource: alpine-base packageName: linux-lts
   version: 7.3.10
-  epoch: 1 # rebuild for bootc 1.17.7
+  epoch: 2 # rebuild for ostree 2026.8
   description: The Linux LTS kernel initramfs
   copyright:
     - license: GPL-2.0

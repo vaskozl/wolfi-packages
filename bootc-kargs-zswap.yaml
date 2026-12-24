@@ -2,7 +2,7 @@
 package:
   name: bootc-kargs-zswap
   version: "1"
-  epoch: 1 # rebuild for bootc 1.17.7
+  epoch: 2 # rebuild for ostree 2026.8
   description: Enable zswap with the shrinker and zstd compression on bootc systems
   copyright:
     - license: MIT
