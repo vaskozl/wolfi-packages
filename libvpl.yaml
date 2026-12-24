@@ -1,6 +1,6 @@
 package:
   name: libvpl
-  version: "2.17.0"
+  version: "2.18.0"
   epoch: 0 # switch test to ldd-check
   description: Intel oneVPL (Video Processing Library) dispatcher
   copyright:
