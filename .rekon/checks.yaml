@@ -19,6 +19,7 @@ spec:
   image: ghcr.io/vaskozl/melange:0.67.0
   changed: [melange.rsa.pub]
   script: |
+    [ -n "${REKON_BASE_REVISION:-}" ] || exit 0
     if git log "$REKON_BASE_REVISION..HEAD" --format=%B | grep -qF '[rotate-signing-key]'; then
       echo "melange.rsa.pub change authorized via [rotate-signing-key] commit marker."
     else
