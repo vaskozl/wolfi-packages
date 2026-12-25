@@ -1,7 +1,7 @@
 package:
   name: thelounge
   version: "4.5.2"
-  epoch: 0 # fix test anti-patterns
+  epoch: 1 # fix test anti-patterns
   description: Web IRC client that you host on your own server
   copyright:
     - license: MIT
@@ -11,7 +11,7 @@ package:
       - sqlite-libs
   resources:
     cpu: "4"
-    memory: 8Gi
+    memory: 4Gi
 vars:
   node-version: 22
 environment:
