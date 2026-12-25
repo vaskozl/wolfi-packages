@@ -31,6 +31,6 @@ apiVersion: v1alpha1
 kind: checks
 spec:
   name: renovate-config
-  image: ghcr.io/vaskozl/renovate:45.51.0
+  image: ghcr.io/vaskozl/renovate:45.51.3
   changed: [renovate.json5]
   cmd: renovate-config-validator --strict --no-global renovate.json5
