@@ -3,12 +3,13 @@
 package:
   name: perl-mime-lite
   version: "3.039"
-  epoch: 0 # add perl-email-date-format runtime dep
+  epoch: 0
   description: low-calorie MIME generator
   copyright:
     - license: GPL-1.0-or-later OR Artistic-1.0-Perl
   dependencies:
     runtime:
+      - perl-crypt-sysrandom
       - perl-email-date-format
 environment:
   contents:
