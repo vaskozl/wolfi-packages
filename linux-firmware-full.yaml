@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/chainguard-dev/melange/refs/heads/main/pkg/config/schema.json
 package:
   name: linux-firmware-full
-  version: "20261124"
+  version: "20261224"
   epoch: 0
   description: Firmware files for Linux, single unsplit package with zstd-compressed, deduplicated blobs
   copyright:
@@ -27,7 +27,7 @@ pipeline:
     with:
       repository: https://gitlab.com/kernel-firmware/linux-firmware
       tag: ${{package.version}}
-      expected-commit: c46910a4cbd8332ac45205424c5383dfbcb99ac5
+      expected-commit: 6569e83cfaab540272bc7ae4a28957a00e9f8d1a
   - runs: |
       set -eux
       export ZSTD_NBTHREADS=4 ZSTD_CLEVEL=19
