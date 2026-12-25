@@ -2,8 +2,8 @@
 # Generated from https://raw.githubusercontent.com/alpinelinux/aports/refs/heads/master/main/perl-mime-lite/APKBUILD
 package:
   name: perl-mime-lite
-  version: "3.038"
-  epoch: 1 # add perl-email-date-format runtime dep
+  version: "3.039"
+  epoch: 0 # add perl-email-date-format runtime dep
   description: low-calorie MIME generator
   copyright:
     - license: GPL-1.0-or-later OR Artistic-1.0-Perl
@@ -18,7 +18,7 @@ environment:
 pipeline:
   - uses: fetch
     with:
-      expected-sha256: 06eb47db74d594d2256cf4794f2c259e9f3f54b9f61b900544e6e1d879e244f5
+      expected-sha256: 8ec21653e8af09c2432535ab4bb02f3ffe1e46bf745103e1b5ee530fe243b5dd
       uri: https://cpan.metacpan.org/authors/id/R/RJ/RJBS/MIME-Lite-${{package.version}}.tar.gz
   - uses: perl/make
   - uses: autoconf/make
