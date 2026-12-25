@@ -2,7 +2,7 @@
 package:
   name: nqp
   version: "2026.11"
-  epoch: 0 # functional test refactor
+  epoch: 1 # functional test refactor
   description: Not Quite Perl (NQP) is a minimal Perl 6-like language for building compilers
   copyright:
     - license: Artistic-2.0
@@ -11,7 +11,7 @@ package:
       - moarvm~${{package.version}}
   resources:
     cpu: "4"
-    memory: 8Gi
+    memory: 4Gi
 environment:
   contents:
     packages:

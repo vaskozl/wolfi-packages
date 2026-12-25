@@ -12,7 +12,7 @@ package:
       - nqp~${{package.version}}
   resources:
     cpu: "4"
-    memory: 8Gi
+    memory: 4Gi
 environment:
   contents:
     packages:
