@@ -1,6 +1,6 @@
 package:
   name: fcft
-  version: "3.4.0"
+  version: "3.4.1"
   epoch: 0 # enable nanosvg/lto to match alpine
   description: Simple library for font loading and glyph rasterization using FontConfig, FreeType and pixman
   copyright:
